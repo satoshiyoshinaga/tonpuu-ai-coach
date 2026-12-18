@@ -115,7 +115,7 @@ docker build -t akochan-reviewer:local docker/akochan-reviewer
 python3 server.py --engine akochan --player "YourPlayerName"
 ```
 
-ブラウザ拡張等から `POST http://127.0.0.1:8765/review` へ天鳳/6 JSON を送信すると、`data/inbox/` に保存 → Docker で解析 → `data/reports/` に HTML レポート生成 → Gemini コーチ解説注入まで自動で走ります。
+ブラウザ拡張（連携クライアント Fork: [satoshiyoshinaga/MahjongSoul-review-supporter (`feat/local-coach-sync`)](https://github.com/satoshiyoshinaga/MahjongSoul-review-supporter/tree/feat/local-coach-sync)）から `POST http://127.0.0.1:8765/review` へ天鳳/6 JSON を送信すると、`data/inbox/` に保存 → Docker で解析 → `data/reports/` に HTML レポート生成 → Gemini コーチ解説注入まで自動で走ります。
 
 #### （オプション）Mortal v4 イメージのビルド
 
