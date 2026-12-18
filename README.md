@@ -1,5 +1,9 @@
 # 🀄 tonpuu-ai-coach
 
+[![CI](https://github.com/satoshiyoshinaga/tonpuu-ai-coach/actions/workflows/ci.yml/badge.svg)](https://github.com/satoshiyoshinaga/tonpuu-ai-coach/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
+
 > Local East-only (Tonpuu / 東風戦) Riichi Mahjong AI review pipeline, cross-game portfolio analyzer, and Gemini LLM coaching toolkit.  
 > 雀魂などの東風戦牌譜をローカルで自動 AI 解析（`akochan` / `Mortal`）し、盤面復元＋Gemini による打牌解説・複数対局の横断弱点分析・時系列推移グラフまでを一気通貫で行うツール群です。
 
@@ -17,6 +21,14 @@
 4. **ローカル自動レビュー受付サーバー (`server.py`) & ARM64/AMD64 対応 Docker**
    - `127.0.0.1:8765` で天鳳/6 JSON 牌譜を受け取り、Docker 上の `mjai-reviewer`（`akochan` または `Mortal`）→ Gemini コーチまでをバックグラウンドで自動実行します。
    - Python コア機能は **標準ライブラリのみ** で動作します（グラフ描画の `coach.stats` のみ任意で `matplotlib` を使用）。
+
+---
+
+## 出力サンプル
+
+`python3 -m coach.stats --by-date` で出力される Rating 推移・悪手率推移・カテゴリ別弱点プロファイルのサンプル（ダミーデータによる描画例）：
+
+![Stats trend sample](./docs/images/stats_trend.png)
 
 ---
 
