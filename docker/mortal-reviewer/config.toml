@@ -1,0 +1,17 @@
+# Mortal v4 東風戦モデル（Online-B Best R3 / GRPO v4）+ 東風 GRP 設定
+# Docker 実行時に -v <mortal.pth>:/models/mortal.pth -v <grp_tonpuu.pth>:/models/grp.pth でマウントする
+
+[control]
+version = 4
+state_file = '/models/mortal.pth'
+
+[resnet]
+conv_channels = 192
+num_blocks = 40
+
+[grp]
+state_file = '/models/grp.pth'
+
+[grp.network]
+hidden_size = 64
+num_layers = 2

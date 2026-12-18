@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tonpuu-ai-coach"
+version = "0.1.0"
+description = "Local East-only (Tonpuu) Riichi Mahjong AI review pipeline, cross-game portfolio analyzer, and Gemini coaching CLI."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.8"]
+
+[project.scripts]
+tonpuu-coach = "coach.cli:main"
+tonpuu-profile = "coach.profile:main"
+tonpuu-stats = "coach.stats:main"
+
+[tool.setuptools.packages.find]
+include = ["coach*"]
