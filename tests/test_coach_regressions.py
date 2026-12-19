@@ -332,6 +332,52 @@ class TestRendererRegressions(unittest.TestCase):
         # Stripping injected block must restore empty string cleanly
         self.assertEqual(_strip_existing_coach_blocks(card_html), "")
 
+    def test_dynamic_mikiri_env_and_failed_coach_retry(self) -> None:
+        import os
+        import tempfile
+        from unittest.mock import patch
+
+        from coach.mikiri_runner import (
+            resolve_default_cache_dir,
+            resolve_default_mikiri_cli,
+            resolve_default_model_path,
+        )
+        from coach.server import has_gemini_coach
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            cli_p = tdir / "custom-mikiri"
+            mod_p = tdir / "custom.safetensors"
+            data_p = tdir / "custom_data"
+            with patch.dict(
+                os.environ,
+                {
+                    "MIKIRI_CLI": str(cli_p),
+                    "MIKIRI_MODEL": str(mod_p),
+                    "TONPUU_DATA_DIR": str(data_p),
+                },
+                clear=False,
+            ):
+                self.assertEqual(resolve_default_mikiri_cli(), cli_p)
+                self.assertEqual(resolve_default_model_path(), mod_p)
+                self.assertEqual(resolve_default_cache_dir(), data_p / "reports" / "mikiri_cache")
+
+            failed_html = tdir / "failed.html"
+            failed_html.write_text(
+                "<!-- GEMINI_COACH_SUMMARY_START -->"
+                "<div>gemini-3.8-flash (API失敗・盤面のみ表示) ※Gemini API エラー（GEMINI_API_KEY が設定されていません）</div>"
+                "<!-- GEMINI_COACH_SUMMARY_END -->",
+                encoding="utf-8",
+            )
+            self.assertFalse(has_gemini_coach(failed_html))
+
+            ok_html = tdir / "ok.html"
+            ok_html.write_text(
+                "<!-- GEMINI_COACH_SUMMARY_START --><div>正常な総評</div><!-- GEMINI_COACH_SUMMARY_END -->",
+                encoding="utf-8",
+            )
+            self.assertTrue(has_gemini_coach(ok_html))
+
 
 if __name__ == "__main__":
     unittest.main()

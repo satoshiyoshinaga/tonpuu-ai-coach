@@ -22,11 +22,11 @@ from .gemini_coach import (
     select_top_mistakes,
 )
 from .mikiri_runner import (
-    DEFAULT_MIKIRI_CLI,
-    DEFAULT_MODEL_PATH,
     analyze_game_with_mikiri,
     build_miai_game_review,
     match_mikiri_for_mistake,
+    resolve_default_mikiri_cli,
+    resolve_default_model_path,
 )
 from .parser import parse_mjai_html
 from .renderer import inject_into_html, render_markdown
@@ -61,7 +61,9 @@ def _run_miai_primary(
     inbox_dir: Path | None = None,
 ) -> tuple[dict | None, dict[int, dict] | None, dict | None]:
     """Run Miai as primary AI and also build Mortal->Miai cross-check map."""
-    if not DEFAULT_MIKIRI_CLI.is_file() or not DEFAULT_MODEL_PATH.is_file():
+    mikiri_cli = resolve_default_mikiri_cli()
+    mikiri_model = resolve_default_model_path()
+    if not mikiri_cli.is_file() or not mikiri_model.is_file():
         return None, None, None
     json_path = _resolve_inbox_json(html_path, inbox_dir=inbox_dir)
     if json_path is None:

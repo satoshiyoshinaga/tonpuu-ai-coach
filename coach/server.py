@@ -334,6 +334,20 @@ def append_miai_summary(entry: dict) -> None:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+def _has_miai_summary_for_ref(ref: str) -> bool:
+    if not MIAI_SUMMARY_PATH.is_file():
+        return False
+    try:
+        for line in MIAI_SUMMARY_PATH.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            if json.loads(line).get("ref") == ref:
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def run_miai_analysis_for_game(
     ref: str,
     json_path: Path,
@@ -344,13 +358,15 @@ def run_miai_analysis_for_game(
 ) -> dict | None:
     """Run Miai (mikiri --outcome) locally without Gemini API and append miai_summary.jsonl."""
     from coach.mikiri_runner import (
-        DEFAULT_MIKIRI_CLI,
-        DEFAULT_MODEL_PATH,
         analyze_game_with_mikiri,
         match_mikiri_for_mistake,
+        resolve_default_mikiri_cli,
+        resolve_default_model_path,
     )
 
-    if not DEFAULT_MIKIRI_CLI.is_file() or not DEFAULT_MODEL_PATH.is_file():
+    mikiri_cli = resolve_default_mikiri_cli()
+    mikiri_model = resolve_default_model_path()
+    if not mikiri_cli.is_file() or not mikiri_model.is_file():
         return None
     if not json_path.is_file():
         return None
@@ -407,7 +423,7 @@ def run_miai_analysis_for_game(
         "engine": "miai",
         "bot": bot,
         "east_only": True,
-        "model": mk.get("model", DEFAULT_MODEL_PATH.name),
+        "model": mk.get("model", mikiri_model.name),
         "seat": seat,
         "match_count": matched_d,
         "total_decisions": total_d,
@@ -572,6 +588,8 @@ def has_gemini_coach(html_path: Path) -> bool:
         text = html_path.read_text(encoding="utf-8", errors="ignore")
     except Exception:
         return False
+    if "(API失敗・盤面のみ表示)" in text or "※Gemini API エラー（" in text:
+        return False
     return "<!-- GEMINI_COACH_SUMMARY_START -->" in text or "<!-- GEMINI_COACH_ENTRY_START -->" in text
 
 
@@ -592,13 +610,25 @@ def worker_loop() -> None:
             html_path = REPORTS_DIR / f"{ref}{suffix}.html"
 
             if coach_only and html_path.exists():
-                inject_game_metadata(html_path, json_path)
+                played_at = inject_game_metadata(html_path, json_path)
                 metrics = parse_report_metrics(html_path)
                 rating_str = f"{metrics['rating']:.3f}" if metrics["rating"] is not None else "N/A"
                 print(
                     f"[worker] reuse existing report: {ref} (rating={rating_str})",
                     flush=True,
                 )
+                if CONFIG["enable_miai"] and json_path.is_file() and not _has_miai_summary_for_ref(ref):
+                    try:
+                        run_miai_analysis_for_game(
+                            ref=ref,
+                            json_path=json_path,
+                            html_path=html_path,
+                            played_at=played_at,
+                            seat=seat,
+                            is_batch=False,
+                        )
+                    except Exception as miai_exc:
+                        print(f"[worker] miai skipped/failed for {ref}: {miai_exc}", flush=True)
                 if CONFIG["enable_coach"] and not has_gemini_coach(html_path):
                     try:
                         from coach.cli import run_coach_on_report

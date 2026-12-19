@@ -16,13 +16,19 @@ from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = Path(os.environ.get("TONPUU_DATA_DIR", str(PROJECT_ROOT / "data")))
-DEFAULT_MIKIRI_CLI = Path(
-    os.environ.get("MIKIRI_CLI", str(PROJECT_ROOT / "mikiri" / "build" / "native" / "mikiri-cli"))
-)
 
 
-def _resolve_default_model_path() -> Path:
+def resolve_default_data_dir() -> Path:
+    return Path(os.environ.get("TONPUU_DATA_DIR", str(PROJECT_ROOT / "data")))
+
+
+def resolve_default_mikiri_cli() -> Path:
+    return Path(
+        os.environ.get("MIKIRI_CLI", str(PROJECT_ROOT / "mikiri" / "build" / "native" / "mikiri-cli"))
+    )
+
+
+def resolve_default_model_path() -> Path:
     env_model = os.environ.get("MIKIRI_MODEL")
     if env_model:
         return Path(env_model)
@@ -32,8 +38,16 @@ def _resolve_default_model_path() -> Path:
     return PROJECT_ROOT / "mikiri" / "models" / "riichi-4p-2612.safetensors"
 
 
-DEFAULT_MODEL_PATH = _resolve_default_model_path()
-DEFAULT_CACHE_DIR = DATA_DIR / "reports" / "mikiri_cache"
+def resolve_default_cache_dir() -> Path:
+    return resolve_default_data_dir() / "reports" / "mikiri_cache"
+
+
+_resolve_default_model_path = resolve_default_model_path
+DATA_DIR = resolve_default_data_dir()
+DEFAULT_MIKIRI_CLI = resolve_default_mikiri_cli()
+DEFAULT_MODEL_PATH = resolve_default_model_path()
+DEFAULT_CACHE_DIR = resolve_default_cache_dir()
+_CACHE_DIR_UNSET = object()
 
 WINDS_MJAI = ["E", "S", "W", "N"]
 WINDS_JA = {"E": "東", "S": "南", "W": "西", "N": "北"}
@@ -511,16 +525,27 @@ def analyze_game_with_mikiri(
     east_only: bool = True,
     top_k: int = 40,
     with_outcome: bool = False,
-    mikiri_cli: Path = DEFAULT_MIKIRI_CLI,
-    model_path: Path = DEFAULT_MODEL_PATH,
-    cache_dir: Path | None = DEFAULT_CACHE_DIR,
+    mikiri_cli: Path | None = None,
+    model_path: Path | None = None,
+    cache_dir: Path | None | object = _CACHE_DIR_UNSET,
     force: bool = False,
 ) -> dict[str, Any]:
     """Run mikiri-cli on a single Tenhou/6 JSON file and return structured analysis."""
+    if mikiri_cli is None:
+        mikiri_cli = resolve_default_mikiri_cli()
+    if model_path is None:
+        model_path = resolve_default_model_path()
+    resolved_cache_dir: Path | None = (
+        resolve_default_cache_dir() if cache_dir is _CACHE_DIR_UNSET else cache_dir  # type: ignore[assignment]
+    )
     ref = game_json_path.stem
     mode_tag = "east" if east_only else "hanchan"
     outcome_tag = "_outcome" if with_outcome else ""
-    cache_path = cache_dir / f"{ref}_{bot}_{mode_tag}{outcome_tag}.json" if cache_dir else None
+    cache_path = (
+        resolved_cache_dir / f"{ref}_{bot}_{mode_tag}{outcome_tag}.json"
+        if resolved_cache_dir
+        else None
+    )
 
     if cache_path and cache_path.exists() and not force:
         cached = json.loads(cache_path.read_text(encoding="utf-8"))
