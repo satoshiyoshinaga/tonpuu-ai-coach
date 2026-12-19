@@ -18,6 +18,8 @@ plot = ["matplotlib>=3.8"]
 tonpuu-coach = "coach.cli:main"
 tonpuu-profile = "coach.profile:main"
 tonpuu-stats = "coach.stats:main"
+tonpuu-crosscheck = "coach.crosscheck:main"
+tonpuu-miai-stats = "coach.miai_stats:main"
 
 [tool.setuptools.packages.find]
 include = ["coach*"]
