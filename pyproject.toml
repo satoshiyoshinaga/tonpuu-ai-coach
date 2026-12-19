@@ -7,7 +7,7 @@ name = "tonpuu-ai-coach"
 version = "0.1.0"
 description = "Local East-only (Tonpuu) Riichi Mahjong AI review pipeline, cross-game portfolio analyzer, and Gemini coaching CLI."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.9"
 license = { text = "MIT" }
 dependencies = []
 

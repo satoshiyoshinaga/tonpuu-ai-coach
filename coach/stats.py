@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import re
 import subprocess
 import sys
@@ -21,8 +22,9 @@ from pathlib import Path
 from coach.parser import GameReview, MistakeEntry, parse_mjai_html
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_REPORTS_DIR = PROJECT_ROOT / "data" / "reports"
-DEFAULT_INBOX_DIR = PROJECT_ROOT / "data" / "inbox"
+DATA_DIR = Path(os.environ.get("TONPUU_DATA_DIR", str(PROJECT_ROOT / "data")))
+DEFAULT_REPORTS_DIR = DATA_DIR / "reports"
+DEFAULT_INBOX_DIR = DATA_DIR / "inbox"
 
 CALL_WORDS = ("ポン", "チー", "カン", "大明槓", "加槓", "暗槓")
 

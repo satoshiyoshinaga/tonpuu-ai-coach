@@ -137,24 +137,9 @@ class CoachingResult:
 
 def load_env_file(start_dir: Path | None = None) -> None:
     """Load KEY=VALUE pairs from nearest .env file without overriding existing env vars."""
-    candidates = []
-    if start_dir is not None:
-        candidates.append(start_dir / ".env")
-    project_root = Path(__file__).resolve().parent.parent
-    candidates.append(project_root / ".env")
+    from . import load_dotenv_defaults
 
-    for env_path in candidates:
-        if env_path.is_file():
-            for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-                line = raw_line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                k = k.strip()
-                v = v.strip().strip('"').strip("'")
-                if k and k not in os.environ:
-                    os.environ[k] = v
-            break
+    load_dotenv_defaults(start_dir=start_dir)
 
 
 def get_api_key() -> str:

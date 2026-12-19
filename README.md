@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/satoshiyoshinaga/tonpuu-ai-coach/actions/workflows/ci.yml/badge.svg)](https://github.com/satoshiyoshinaga/tonpuu-ai-coach/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
 
 > Local East-only (Tonpuu / 東風戦) Riichi Mahjong AI review pipeline, dual-AI crosscheck (`Miai / mikiri` × `Mortal` / `akochan`), time-series tracking, and Gemini LLM coaching toolkit.  
 > 東風戦の天鳳/6 JSON 牌譜をローカルで自動 AI 解析（`Miai (mikiri)` / `Mortal` / `akochan`）し、厳密な盤面復元＋Gemini による打牌解説・デュアル AI クロスチェック・時系列推移グラフまでを一気通貫で行うツール群です。

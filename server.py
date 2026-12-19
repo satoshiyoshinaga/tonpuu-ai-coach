@@ -85,7 +85,7 @@ def _games_cache_path() -> Path:
 
 
 def load_player_games() -> list[dict]:
-    """ローカルキャッシュ（初回は親ディレクトリの cache_*.json から自動シード）を読み込む。"""
+    """ローカルキャッシュ（DATA_DIR/player_games_*.json）を読み込む。"""
     with SYNC_LOCK:
         if SYNC_STATE["loaded"]:
             return SYNC_STATE["games"]
@@ -97,18 +97,6 @@ def load_player_games() -> list[dict]:
                 games = json.loads(cache_file.read_text(encoding="utf-8"))
             except Exception:
                 games = []
-        else:
-            seed_files = sorted(PROJECT_ROOT.parent.glob("cache_*.json"))
-            if seed_files:
-                try:
-                    games = json.loads(seed_files[0].read_text(encoding="utf-8"))
-                    cache_file.write_text(json.dumps(games, ensure_ascii=False), encoding="utf-8")
-                    print(
-                        f"[sync] seeded {len(games)} games from {seed_files[0].name}",
-                        flush=True,
-                    )
-                except Exception:
-                    games = []
 
         games.sort(key=lambda g: int(g.get("startTime") or 0), reverse=True)
         SYNC_STATE["games"] = games

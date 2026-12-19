@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+# Pick Python 3.10+ (prefer active venv, local .venv, sibling ../.venv, then python3)
+PY_BIN=""
+for cand in "${VIRTUAL_ENV:-}/bin/python" "$REPO_ROOT/.venv/bin/python" "$(dirname "$REPO_ROOT")/.venv/bin/python" "python3"; do
+  [ -z "$cand" ] && continue
+  if command -v "$cand" >/dev/null 2>&1 || [ -x "$cand" ]; then
+    if "$cand" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" 2>/dev/null; then
+      PY_BIN="$cand"
+      break
+    fi
+  fi
+done
+
+if [ -z "$PY_BIN" ]; then
+  echo "[pre-push][ERROR] Python 3.10+ not found." >&2
+  exit 1
+fi
+
+echo "[pre-push] Running tonpuu-ai-coach test suite with $PY_BIN..."
+"$PY_BIN" -m unittest discover -s tests -v
+
+# Final check against optional local deny-patterns across tracked files
+DENY_FILE="$REPO_ROOT/.git/info/deny-patterns"
+if [ -f "$DENY_FILE" ]; then
+  while IFS= read -r pat; do
+    [ -z "$pat" ] && continue
+    case "$pat" in \#*) continue ;; esac
+    if git grep -F -n "$pat" -- . ':(exclude).githooks/*' >&2; then
+      echo "[pre-push][BLOCKED] Local deny-pattern '$pat' found in tracked files." >&2
+      exit 1
+    fi
+  done < "$DENY_FILE"
+fi
+
+echo "[pre-push] All checks passed."

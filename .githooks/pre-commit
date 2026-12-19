@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+# 1. Block forbidden filenames (.env, model weights)
+STAGED_FILES="$(git diff --cached --name-only --diff-filter=ACMR)"
+if [ -n "$STAGED_FILES" ]; then
+  while IFS= read -r file; do
+    case "$file" in
+      .env|*/.env|.env.local|*/.env.local)
+        echo "[pre-commit][BLOCKED] Do not commit secret env file: $file" >&2
+        exit 1
+        ;;
+      *.pth|*.safetensors|*.onnx|*.ckpt)
+        echo "[pre-commit][BLOCKED] Do not commit model weight binary: $file" >&2
+        exit 1
+        ;;
+    esac
+  done <<< "$STAGED_FILES"
+fi
+
+# 2. Scan added lines for secrets, local absolute paths, and optional local deny patterns
+BUILTIN_REGEX='(/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|sk-[A-Za-z0-9]{20,}|akochan-reviewer/(inbox|reports))'
+ADDED_LINES="$(git diff --cached -U0 -- . ':(exclude).githooks/*' | grep -E '^\+[^+]' || true)"
+
+if [ -n "$ADDED_LINES" ]; then
+  if echo "$ADDED_LINES" | grep -E -n "$BUILTIN_REGEX" >&2; then
+    echo "[pre-commit][BLOCKED] Forbidden secret or local path detected in staged changes." >&2
+    exit 1
+  fi
+
+  DENY_FILE="$REPO_ROOT/.git/info/deny-patterns"
+  if [ -f "$DENY_FILE" ]; then
+    while IFS= read -r pat; do
+      [ -z "$pat" ] && continue
+      case "$pat" in \#*) continue ;; esac
+      if echo "$ADDED_LINES" | grep -F -n "$pat" >&2; then
+        echo "[pre-commit][BLOCKED] Local deny-pattern '$pat' detected in staged changes." >&2
+        exit 1
+      fi
+    done < "$DENY_FILE"
+  fi
+fi
+
+exit 0

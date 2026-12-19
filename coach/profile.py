@@ -22,8 +22,9 @@ from .portfolio import analyze_portfolio, render_portfolio_markdown
 from .portfolio_html import render_portfolio_html
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_INBOX = PROJECT_ROOT / "data" / "inbox"
-DEFAULT_REPORTS = PROJECT_ROOT / "data" / "reports"
+DATA_DIR = Path(os.environ.get("TONPUU_DATA_DIR", str(PROJECT_ROOT / "data")))
+DEFAULT_INBOX = DATA_DIR / "inbox"
+DEFAULT_REPORTS = DATA_DIR / "reports"
 DEFAULT_OUT = DEFAULT_REPORTS / "portfolio_summary.md"
 DEFAULT_HTML_OUT = DEFAULT_REPORTS / "portfolio_summary.html"
 
