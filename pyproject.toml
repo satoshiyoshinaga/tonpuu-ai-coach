@@ -20,6 +20,7 @@ tonpuu-profile = "coach.profile:main"
 tonpuu-stats = "coach.stats:main"
 tonpuu-crosscheck = "coach.crosscheck:main"
 tonpuu-miai-stats = "coach.miai_stats:main"
+tonpuu-server = "coach.server:main"
 
 [tool.setuptools.packages.find]
 include = ["coach*"]

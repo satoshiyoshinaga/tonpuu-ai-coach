@@ -50,8 +50,9 @@ tonpuu-ai-coach/
 │   ├── board_snapshot.py      # 天鳳 JSON からの厳密な盤面スナップショット復元
 │   ├── shanten.py             # 向聴数・実残り受け入れ・役判定
 │   ├── gemini_coach.py        # Gemini API プロンプト生成＆呼び出し
+│   ├── server.py              # ローカル自動レビュー受付 HTTP サーバー本体（Origin/SSRF防御付き）
 │   └── parser.py / renderer.py / table_renderer.py / portfolio.py / portfolio_html.py
-├── server.py                  # ローカル自動レビュー受付 HTTP サーバー
+├── server.py                  # 互換エントリポイント（`tonpuu-server` / `python3 server.py`）
 ├── docker/
 │   ├── akochan-reviewer/      # ARM64/AMD64 両対応 akochan + mjai-reviewer Dockerfile
 │   └── mortal-reviewer/       # Mortal v4 + mjai-reviewer Dockerfile (ビルド時取得)
@@ -79,7 +80,7 @@ source .venv/bin/activate
 pip install -e ".[plot]"
 ```
 
-`pip install -e .` を行うと、`python3 -m coach.*` に加えて `tonpuu-coach` / `tonpuu-crosscheck` / `tonpuu-miai-stats` / `tonpuu-profile` / `tonpuu-stats` コマンドが利用できます。
+`pip install -e .` を行うと、`python3 -m coach.*` に加えて `tonpuu-coach` / `tonpuu-crosscheck` / `tonpuu-miai-stats` / `tonpuu-profile` / `tonpuu-stats` / `tonpuu-server` コマンドが利用できます。
 
 ### 2. 既存の `mjai-reviewer` HTML レポートを Gemini で解説する（Docker 不要）
 
@@ -130,11 +131,13 @@ docker build -t akochan-reviewer:local docker/akochan-reviewer
 #### ローカル受付サーバーの起動
 
 ```bash
-# akochan モードで起動
+# akochan モードで起動（pip install -e . 済みなら tonpuu-server も利用可能）
+tonpuu-server --engine akochan --player "YourPlayerName"
+# または
 python3 server.py --engine akochan --player "YourPlayerName"
 ```
 
-ブラウザ拡張やスクリプト等から `POST http://127.0.0.1:8765/review` へ天鳳/6 JSON を送信すると、`data/inbox/` に保存 → Docker で解析 →（`mikiri-cli` 配置時は Miai `--outcome` 自動集計）→ `data/reports/` に HTML レポート生成 → Gemini コーチ解説注入まで自動で走ります。
+ブラウザ拡張やスクリプト等から `POST http://127.0.0.1:8765/review` へ天鳳/6 JSON を送信すると、`data/inbox/` に保存 → Docker で解析 →（`mikiri-cli` 配置時は Miai `--outcome` 自動集計）→ `data/reports/` に HTML レポート生成 → Gemini コーチ解説注入まで自動で走ります（クロスサイト悪用防止のため、ブラウザからの `Origin` は拡張機能・ローカルホスト・公式ドメインのみ許可し、`/fetch-url` は公式牌譜配信 HTTPS ホストのみ許可しています）。
 
 #### （オプション）Miai (`mikiri`) ネイティブ解析の有効化
 

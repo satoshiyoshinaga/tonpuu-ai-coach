@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
-# Pick Python 3.10+ (prefer active venv, local .venv, sibling ../.venv, then python3)
+# Pick Python 3.9+ (prefer active venv, local .venv, sibling ../.venv, then python3)
 PY_BIN=""
 for cand in "${VIRTUAL_ENV:-}/bin/python" "$REPO_ROOT/.venv/bin/python" "$(dirname "$REPO_ROOT")/.venv/bin/python" "python3"; do
   [ -z "$cand" ] && continue
@@ -17,12 +17,19 @@ for cand in "${VIRTUAL_ENV:-}/bin/python" "$REPO_ROOT/.venv/bin/python" "$(dirna
 done
 
 if [ -z "$PY_BIN" ]; then
-  echo "[pre-push][ERROR] Python 3.10+ not found." >&2
+  echo "[pre-push][ERROR] Python 3.9+ not found." >&2
   exit 1
 fi
 
 echo "[pre-push] Running tonpuu-ai-coach test suite with $PY_BIN..."
 "$PY_BIN" -m unittest discover -s tests -v
+
+# Final check for built-in secret / local absolute path patterns across tracked files
+BUILTIN_REGEX='(/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|sk-[A-Za-z0-9]{20,}|akochan-reviewer/(inbox|reports))'
+if git grep -E -n "$BUILTIN_REGEX" -- . ':(exclude).githooks/*' ':(exclude).github/workflows/*' >&2; then
+  echo "[pre-push][BLOCKED] Forbidden secret or local path pattern found in tracked files." >&2
+  exit 1
+fi
 
 # Final check against optional local deny-patterns across tracked files
 DENY_FILE="$REPO_ROOT/.git/info/deny-patterns"

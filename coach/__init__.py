@@ -7,6 +7,7 @@ from pathlib import Path
 _PATH_ENV_KEYS = frozenset(
     {
         "TONPUU_DATA_DIR",
+        "AKOCHAN_TACTICS_PATH",
         "MIKIRI_CLI",
         "MIKIRI_MODEL",
         "MORTAL_MODEL",
@@ -15,24 +16,34 @@ _PATH_ENV_KEYS = frozenset(
 )
 
 
-def load_dotenv_defaults(start_dir: Path | None = None) -> None:
-    """Load KEY=VALUE pairs from the nearest .env without overriding existing env vars.
+def load_dotenv_defaults(
+    start_dir: Path | None = None,
+    env_file: Path | None = None,
+) -> Path | None:
+    """Load KEY=VALUE pairs from an explicit or local .env without overriding existing env vars.
 
     Relative paths in path-typed keys are resolved relative to the .env file's directory
     so external workspaces can install tonpuu-ai-coach editable and keep their own .env.
+    Set TONPUU_NO_DOTENV=1 to disable automatic .env loading (e.g. in isolated tests).
     """
+    if env_file is None and start_dir is None and os.environ.get("TONPUU_NO_DOTENV") == "1":
+        return None
+
     candidates: list[Path] = []
+    if env_file is not None:
+        candidates.append(Path(env_file))
+    explicit_env = os.environ.get("TONPUU_ENV_FILE")
+    if explicit_env:
+        candidates.append(Path(explicit_env))
     if start_dir is not None:
-        candidates.append(start_dir / ".env")
-    cwd = Path.cwd()
-    candidates.append(cwd / ".env")
-    candidates.append(cwd.parent / ".env")
+        candidates.append(Path(start_dir) / ".env")
+    candidates.append(Path.cwd() / ".env")
     candidates.append(Path(__file__).resolve().parent.parent / ".env")
 
     seen: set[Path] = set()
     for env_path in candidates:
         try:
-            resolved = env_path.resolve()
+            resolved = env_path.expanduser().resolve()
         except OSError:
             continue
         if resolved in seen or not resolved.is_file():
@@ -51,7 +62,8 @@ def load_dotenv_defaults(start_dir: Path | None = None) -> None:
             if key in _PATH_ENV_KEYS and val and not Path(val).is_absolute():
                 val = str((env_dir / val).resolve())
             os.environ[key] = val
-        break
+        return resolved
+    return None
 
 
 load_dotenv_defaults()

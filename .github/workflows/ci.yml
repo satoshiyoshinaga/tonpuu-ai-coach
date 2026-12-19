@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.9", "3.10", "3.11", "3.12"]
 
     steps:
       - uses: actions/checkout@v4
@@ -21,21 +21,38 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install linter
-        run: pip install ruff
+      - name: Install package & linter
+        run: |
+          pip install -e .
+          pip install ruff
 
-      - name: Lint (syntax & undefined names)
-        run: ruff check --select E9,F63,F7,F82 .
+      - name: Lint (syntax, undefined names & unused imports)
+        run: ruff check --select E9,F63,F7,F82,F401,F811 .
+
+      - name: Secret & local path leak check
+        run: |
+          if git ls-files | grep -E '(^|/)\.env(\.local)?$|\.(pth|safetensors|onnx|ckpt)$'; then
+            echo "Forbidden secret env or binary weight file tracked in git" >&2
+            exit 1
+          fi
+          LEAK_REGEX='(/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|sk-[A-Za-z0-9]{20,}|akochan-reviewer/(inbox|reports))'
+          if git grep -E -n "$LEAK_REGEX" -- . ':(exclude).githooks/*' ':(exclude).github/workflows/*'; then
+            echo "Forbidden local path or secret pattern detected in tracked files" >&2
+            exit 1
+          fi
 
       - name: Compile check
-        run: python -m py_compile server.py coach/*.py
+        run: python -m py_compile server.py coach/*.py tests/*.py
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
 
       - name: CLI smoke tests
         run: |
-          python -m coach.cli --help > /dev/null
-          python -m coach.profile --help > /dev/null
-          python -m coach.stats --help > /dev/null
+          tonpuu-coach --help > /dev/null
+          tonpuu-crosscheck --help > /dev/null
+          tonpuu-miai-stats --help > /dev/null
+          tonpuu-profile --help > /dev/null
+          tonpuu-stats --help > /dev/null
+          tonpuu-server --help > /dev/null
           python server.py --help > /dev/null
