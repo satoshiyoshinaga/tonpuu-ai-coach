@@ -22,8 +22,109 @@ from .gemini_coach import (
     generate_coaching,
     select_top_mistakes,
 )
+from .mikiri_runner import (
+    DEFAULT_MIKIRI_CLI,
+    DEFAULT_MODEL_PATH,
+    analyze_game_with_mikiri,
+    build_miai_game_review,
+    match_mikiri_for_mistake,
+)
 from .parser import parse_mjai_html
 from .renderer import inject_into_html, render_markdown
+
+DEFAULT_MIAI_S_THRESHOLD = 0.40
+DEFAULT_MIAI_A_THRESHOLD = 0.15
+
+
+def _resolve_inbox_json(html_path: Path, inbox_dir: Path | None = None) -> Path | None:
+    ref = html_path.stem
+    if ref.endswith("_mortal"):
+        ref = ref[: -len("_mortal")]
+    candidates = []
+    if inbox_dir is not None:
+        candidates.append(inbox_dir / f"{ref}.json")
+    candidates.append(html_path.parent.parent / "inbox" / f"{ref}.json")
+    for c in candidates:
+        if c.is_file():
+            return c
+    return None
+
+
+def _run_miai_primary(
+    html_path: Path,
+    mortal_review,
+    mortal_top,
+    top_n: int | None,
+    max_mistakes: int,
+    miai_bot: str = "C",
+    miai_s_threshold: float = DEFAULT_MIAI_S_THRESHOLD,
+    miai_a_threshold: float = DEFAULT_MIAI_A_THRESHOLD,
+    inbox_dir: Path | None = None,
+) -> tuple[dict | None, dict[int, dict] | None, dict | None]:
+    """Run Miai as primary AI and also build Mortal->Miai cross-check map."""
+    if not DEFAULT_MIKIRI_CLI.is_file() or not DEFAULT_MODEL_PATH.is_file():
+        return None, None, None
+    json_path = _resolve_inbox_json(html_path, inbox_dir=inbox_dir)
+    if json_path is None:
+        return None, None, None
+    east_only = ("東" in mortal_review.game_length) or ("東" in mortal_review.rule)
+    try:
+        mk_res = analyze_game_with_mikiri(
+            json_path,
+            player_name=mortal_review.player_name,
+            bot=miai_bot,
+            east_only=east_only,
+            top_k=40,
+            with_outcome=True,
+        )
+    except Exception as exc:
+        print(f"[coach] Miai (mikiri) skipped ({exc})", flush=True)
+        return None, None, None
+
+    miai_review, miai_extras = build_miai_game_review(
+        json_path, html_path, mk_res, mortal_review=mortal_review
+    )
+    miai_top = select_top_mistakes(
+        miai_review,
+        top_n=top_n,
+        min_loss=miai_a_threshold,
+        max_mistakes=max_mistakes,
+    )
+
+    mortal_to_miai: dict[int, dict] = {}
+    counts = {"both_agree_same": 0, "both_reject_diff": 0, "miai_supports_player": 0}
+    for m in mortal_top:
+        info = match_mikiri_for_mistake(m, mk_res)
+        if info:
+            mortal_to_miai[m.entry_index] = info
+            v = info["verdict"]
+            if v in counts:
+                counts[v] += 1
+
+    miai_game_summary = {
+        "bot": mk_res.get("bot", miai_bot),
+        "east_only": mk_res.get("east_only", east_only),
+        "match_rate": mk_res.get("match_rate", 0.0),
+        "matched_decisions": mk_res.get("matched_decisions", 0),
+        "total_decisions": mk_res.get("total_decisions", 0),
+        "compared": sum(counts.values()),
+        **counts,
+    }
+    print(
+        f"[coach] Miai {miai_bot} ({'東風' if east_only else '半荘'}) PRIMARY: "
+        f"match={miai_game_summary['match_rate']:.1f}% ({miai_game_summary['matched_decisions']}/{miai_game_summary['total_decisions']}), "
+        f"selected={len(miai_top)} (S>={miai_s_threshold:.2f}/A>={miai_a_threshold:.2f} pt), "
+        f"common_NG={sum(1 for m in miai_top if miai_extras.get(m.entry_index, {}).get('mortal_agreed'))}",
+        flush=True,
+    )
+    bundle = {
+        "miai_review": miai_review,
+        "miai_top": miai_top,
+        "miai_extras": miai_extras,
+        "miai_s_threshold": miai_s_threshold,
+        "miai_a_threshold": miai_a_threshold,
+    }
+    return bundle, mortal_to_miai, miai_game_summary
 
 
 def run_coach_on_report(
@@ -36,6 +137,11 @@ def run_coach_on_report(
     inject_html: bool = True,
     md_out: str | Path | None = None,
     dry_run: bool = False,
+    enable_miai: bool = True,
+    miai_bot: str = "C",
+    miai_s_threshold: float = DEFAULT_MIAI_S_THRESHOLD,
+    miai_a_threshold: float = DEFAULT_MIAI_A_THRESHOLD,
+    inbox_dir: str | Path | None = None,
 ) -> Path | None:
     path = Path(html_path).resolve()
     if not path.is_file():
@@ -60,7 +166,37 @@ def run_coach_on_report(
         flush=True,
     )
 
-    if not top_mistakes:
+    miai_bundle: dict | None = None
+    mortal_to_miai: dict[int, dict] | None = None
+    miai_game_summary: dict | None = None
+    if enable_miai:
+        miai_bundle, mortal_to_miai, miai_game_summary = _run_miai_primary(
+            path,
+            review,
+            top_mistakes,
+            top_n=top_n,
+            max_mistakes=max_mistakes,
+            miai_bot=miai_bot,
+            miai_s_threshold=miai_s_threshold,
+            miai_a_threshold=miai_a_threshold,
+            inbox_dir=Path(inbox_dir) if inbox_dir else None,
+        )
+
+    # Primary AI for Gemini coaching & Markdown: Miai when available, else Mortal
+    if miai_bundle is not None:
+        primary_review = miai_bundle["miai_review"]
+        primary_top = miai_bundle["miai_top"]
+        primary_s = miai_s_threshold
+        primary_a = miai_a_threshold
+        primary_extras = miai_bundle["miai_extras"]
+    else:
+        primary_review = review
+        primary_top = top_mistakes
+        primary_s = s_threshold
+        primary_a = a_threshold
+        primary_extras = None
+
+    if not primary_top:
         print("[coach] A級以上のミスが0件のため、スコアカードのみ出力します。", flush=True)
         if dry_run:
             return None
@@ -75,21 +211,25 @@ def run_coach_on_report(
             print("\n=== DRY RUN PROMPT ===")
             print(
                 build_prompt(
-                    review,
-                    top_mistakes,
-                    s_threshold=s_threshold,
-                    a_threshold=a_threshold,
+                    primary_review,
+                    primary_top,
+                    s_threshold=primary_s,
+                    a_threshold=primary_a,
+                    miai_by_entry=primary_extras,
+                    miai_game_summary=None if miai_bundle else miai_game_summary,
                 )
             )
             return None
 
         try:
             result = generate_coaching(
-                review,
-                top_mistakes,
+                primary_review,
+                primary_top,
                 model=model,
-                s_threshold=s_threshold,
-                a_threshold=a_threshold,
+                s_threshold=primary_s,
+                a_threshold=primary_a,
+                miai_by_entry=primary_extras,
+                miai_game_summary=None if miai_bundle else miai_game_summary,
             )
         except Exception as exc:
             print(
@@ -103,13 +243,18 @@ def run_coach_on_report(
                 advices=[],
             )
 
+    if miai_bundle is not None:
+        miai_bundle["miai_result"] = result
+
     md_path = Path(md_out) if md_out else path.with_name(f"{path.stem}_coach.md")
     md_text = render_markdown(
-        review,
-        top_mistakes,
+        primary_review,
+        primary_top,
         result,
-        s_threshold=s_threshold,
-        a_threshold=a_threshold,
+        s_threshold=primary_s,
+        a_threshold=primary_a,
+        miai_by_entry=None if miai_bundle else mortal_to_miai,
+        miai_game_summary=None if miai_bundle else miai_game_summary,
     )
     md_path.write_text(md_text, encoding="utf-8")
     print(f"[coach] saved Markdown summary -> {md_path}", flush=True)
@@ -119,9 +264,14 @@ def run_coach_on_report(
             path,
             review,
             top_mistakes,
-            result,
+            result if miai_bundle is None else CoachingResult(
+                model=result.model, overall_summary="", focus_themes=[], advices=[]
+            ),
             s_threshold=s_threshold,
             a_threshold=a_threshold,
+            miai_by_entry=mortal_to_miai,
+            miai_game_summary=miai_game_summary,
+            miai_primary_bundle=miai_bundle,
         )
         print(f"[coach] injected coaching into HTML -> {path}", flush=True)
 
@@ -173,6 +323,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Gemini API を呼ばずに抽出された悪手とプロンプトだけ表示する",
     )
+    parser.add_argument(
+        "--no-miai",
+        action="store_true",
+        help="Miai (mikiri) による第2審判クロスチェックを無効化する",
+    )
+    parser.add_argument(
+        "--miai-bot",
+        default="C",
+        choices=["A", "B", "C", "H"],
+        help="Miai ボットID（デフォルト: C=ラス回避）",
+    )
     args = parser.parse_args(argv)
 
     run_coach_on_report(
@@ -185,6 +346,8 @@ def main(argv: list[str] | None = None) -> int:
         inject_html=not args.no_html,
         md_out=args.md_out,
         dry_run=args.dry_run,
+        enable_miai=not args.no_miai,
+        miai_bot=args.miai_bot,
     )
     return 0
 

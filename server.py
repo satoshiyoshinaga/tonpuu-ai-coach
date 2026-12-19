@@ -32,6 +32,7 @@ BASE_DIR = DATA_DIR
 INBOX_DIR = DATA_DIR / "inbox"
 REPORTS_DIR = DATA_DIR / "reports"
 SUMMARY_PATH = REPORTS_DIR / "mortal_summary.jsonl"
+MIAI_SUMMARY_PATH = REPORTS_DIR / "miai_summary.jsonl"
 TACTICS_PATH = PROJECT_ROOT / "docker" / "akochan-reviewer" / "tactics.json"
 
 TONPUU_MODES = {8, 11, 15}  # 4金東, 4玉東, 4王東
@@ -60,6 +61,10 @@ CONFIG = {
     "coach_s_threshold": float(os.environ.get("COACH_S_THRESHOLD", "3.0")),
     "coach_min_loss": float(os.environ.get("COACH_MIN_LOSS", "1.5")),
     "coach_max_mistakes": int(os.environ.get("COACH_MAX_MISTAKES", "8")),
+    "enable_miai": os.environ.get("ENABLE_MIAI", "1") != "0",
+    "miai_bot": os.environ.get("MIAI_BOT", "C"),
+    "miai_s_threshold": float(os.environ.get("MIAI_S_THRESHOLD", "0.40")),
+    "miai_a_threshold": float(os.environ.get("MIAI_A_THRESHOLD", "0.15")),
     "batch_limit": int(os.environ.get("SYNC_BATCH_LIMIT", "10")),
     "sync_interval_ms": int(os.environ.get("SYNC_INTERVAL_MS", "5000")),
     "sync_jitter_ms": int(os.environ.get("SYNC_JITTER_MS", "7000")),
@@ -194,6 +199,108 @@ def append_summary(entry: dict) -> None:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     with SUMMARY_PATH.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def append_miai_summary(entry: dict) -> None:
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    with MIAI_SUMMARY_PATH.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def run_miai_analysis_for_game(
+    ref: str,
+    json_path: Path,
+    html_path: Path,
+    played_at: str,
+    seat: int,
+    is_batch: bool,
+) -> dict | None:
+    """Run Miai (mikiri --outcome) locally without Gemini API and append miai_summary.jsonl."""
+    from coach.mikiri_runner import (
+        DEFAULT_MIKIRI_CLI,
+        DEFAULT_MODEL_PATH,
+        analyze_game_with_mikiri,
+        match_mikiri_for_mistake,
+    )
+
+    if not DEFAULT_MIKIRI_CLI.is_file() or not DEFAULT_MODEL_PATH.is_file():
+        return None
+    if not json_path.is_file():
+        return None
+
+    bot = str(CONFIG["miai_bot"])
+    s_th = float(CONFIG["miai_s_threshold"])
+    a_th = float(CONFIG["miai_a_threshold"])
+    t0 = time.time()
+    mk = analyze_game_with_mikiri(
+        json_path,
+        player_name=CONFIG["player_name"],
+        bot=bot,
+        east_only=True,
+        top_k=40,
+        with_outcome=True,
+    )
+    elapsed = time.time() - t0
+    decs = mk.get("decisions") or []
+    total_d = int(mk.get("total_decisions") or len(decs))
+    matched_d = int(mk.get("matched_decisions") or 0)
+    match_rate = float(mk.get("match_rate") or 0.0)
+    s_cnt = sum(1 for d in decs if not d.get("match") and float(d.get("pt_loss") or 0.0) >= s_th)
+    a_cnt = sum(
+        1
+        for d in decs
+        if not d.get("match") and a_th <= float(d.get("pt_loss") or 0.0) < s_th
+    )
+    sa_rate = round((s_cnt + a_cnt) / total_d * 100.0, 2) if total_d > 0 else 0.0
+    total_pt_loss = float(mk.get("total_pt_loss") or 0.0)
+    avg_pt_loss = round(total_pt_loss / total_d, 4) if total_d > 0 else 0.0
+
+    common_ng: int | None = None
+    if html_path.is_file():
+        try:
+            from coach.parser import parse_mjai_html
+
+            m_review = parse_mjai_html(html_path)
+            c_ng = 0
+            for mm in m_review.mistakes:
+                if mm.ev_loss < float(CONFIG["coach_min_loss"]):
+                    continue
+                info = match_mikiri_for_mistake(mm, mk)
+                if info and info.get("verdict") == "both_agree_same":
+                    c_ng += 1
+            common_ng = c_ng
+        except Exception:
+            common_ng = None
+
+    rec = {
+        "ref": ref,
+        "played_at": played_at,
+        "timestamp": int(time.time()),
+        "engine": "miai",
+        "bot": bot,
+        "east_only": True,
+        "model": mk.get("model", DEFAULT_MODEL_PATH.name),
+        "seat": seat,
+        "match_count": matched_d,
+        "total_decisions": total_d,
+        "match_rate": match_rate,
+        "s_count": s_cnt,
+        "a_count": a_cnt,
+        "sa_rate": sa_rate,
+        "total_pt_loss": round(total_pt_loss, 4),
+        "avg_pt_loss": avg_pt_loss,
+        "common_ng_count": common_ng,
+        "elapsed_sec": round(elapsed, 2),
+        "batch": is_batch,
+    }
+    append_miai_summary(rec)
+    cng_str = f", common_NG={common_ng}" if common_ng is not None else ""
+    print(
+        f"[worker] DONE {ref} (miai {bot}{', batch' if is_batch else ''}) in {elapsed:.1f}s "
+        f"(match={match_rate:.1f}%, S={s_cnt}, A={a_cnt}, S+A={sa_rate:.1f}%, avg_pt={avg_pt_loss:.3f}{cng_str})",
+        flush=True,
+    )
+    return rec
 
 
 def requeue_unreviewed_inbox() -> int:
@@ -478,6 +585,19 @@ def worker_loop() -> None:
                 }
             )
 
+            if CONFIG["enable_miai"]:
+                try:
+                    run_miai_analysis_for_game(
+                        ref=ref,
+                        json_path=json_path,
+                        html_path=html_path,
+                        played_at=played_at,
+                        seat=seat,
+                        is_batch=is_batch,
+                    )
+                except Exception as miai_exc:
+                    print(f"[worker] miai skipped/failed for {ref}: {miai_exc}", flush=True)
+
             if CONFIG["enable_coach"] and not is_batch and html_path.exists():
                 try:
                     from coach.cli import run_coach_on_report
@@ -738,6 +858,17 @@ def main() -> None:
         action="store_true",
         help="起動時に inbox/ 内の未解析JSONをバッチキューへ再投入する",
     )
+    parser.add_argument(
+        "--no-miai",
+        action="store_true",
+        help="バッチ・通常時の Miai (mikiri) 解析を無効化する",
+    )
+    parser.add_argument(
+        "--miai-bot",
+        default=CONFIG["miai_bot"],
+        choices=["A", "B", "C", "H"],
+        help="Miai ボットID（デフォルト: C）",
+    )
     args = parser.parse_args()
 
     CONFIG["player_name"] = args.player
@@ -751,6 +882,8 @@ def main() -> None:
     CONFIG["coach_min_loss"] = args.coach_min_loss
     CONFIG["coach_max_mistakes"] = args.coach_max_mistakes
     CONFIG["batch_limit"] = args.batch_limit
+    CONFIG["enable_miai"] = not args.no_miai
+    CONFIG["miai_bot"] = args.miai_bot
     CONFIG["sync_interval_ms"] = args.sync_interval_ms
     CONFIG["sync_jitter_ms"] = args.sync_jitter_ms
     CONFIG["sync_cooldown_sec"] = args.sync_cooldown_sec
@@ -769,7 +902,8 @@ def main() -> None:
     server = ThreadingHTTPServer((args.host, args.port), ReviewHandler)
     print(
         f"[server] listening on http://{args.host}:{args.port} "
-        f"(engine={CONFIG['engine']}, player={CONFIG['player_name']}, coach={CONFIG['enable_coach']})",
+        f"(engine={CONFIG['engine']}, miai={CONFIG['enable_miai']}:{CONFIG['miai_bot']}, "
+        f"player={CONFIG['player_name']}, coach={CONFIG['enable_coach']})",
         flush=True,
     )
     try:

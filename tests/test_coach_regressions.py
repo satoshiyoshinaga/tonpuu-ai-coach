@@ -1,0 +1,337 @@
+"""Regression test suite for tonpuu-ai-coach/coach.
+
+Covers past bug fixes tracked in git history:
+- dfe6441: Tenhou/6 -> MJAI meld matching (tile + caller direction, no premature trigger)
+- e321e15 / 5277e01: Miai reach+dahai label parsing, end_kyoku skip, tile_danger & pt_per_unit
+- 442ada5: Kan-dora future leak in board_snapshot.reconstruct_snapshot_from_klog
+- bbdec1e: Separation of omote-dora and red-dora labels in shanten.py
+- 20f65fb: Live ukeire (public_counts subtraction / dead tiles) and yaku-nashi dama check
+- 645d555: Miai-primary / Mortal-toggle HTML rendering and idempotency
+
+Run with:
+  python3 -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+from coach.board_snapshot import reconstruct_snapshot_from_klog
+from coach.gemini_coach import CoachingResult
+from coach.mikiri_runner import (
+    _actual_action_after,
+    _extract_tile_danger_summary,
+    _parse_call_from_draw,
+    bot_pt_per_unit_4p,
+    format_mikiri_option_ja,
+    tenhou6_to_mjai_events,
+)
+from coach.parser import CandidateAction, GameReview, MistakeEntry
+from coach.renderer import _build_dual_toggle_summary_html, _strip_existing_coach_blocks
+from coach.shanten import analyze_action_effect
+
+
+class TestMikiriConverterRegressions(unittest.TestCase):
+    """Regressions for coach/mikiri_runner.py (dfe6441, e321e15, 5277e01)."""
+
+    def test_parse_call_from_draw_directions(self) -> None:
+        ev, off = _parse_call_from_draw("p464646", actor=1, target=0)
+        self.assertEqual((ev["type"], ev["pai"], off), ("pon", "F", 1))
+
+        ev, off = _parse_call_from_draw("46p4646", actor=2, target=0)
+        self.assertEqual((ev["type"], ev["pai"], off), ("pon", "F", 2))
+
+        ev, off = _parse_call_from_draw("4646p46", actor=3, target=0)
+        self.assertEqual((ev["type"], ev["pai"], off), ("pon", "F", 3))
+
+        ev, off = _parse_call_from_draw("c252627", actor=3, target=2)
+        self.assertEqual((ev["type"], ev["pai"], off), ("chi", "5p", 1))
+        self.assertEqual(ev["consumed"], ["6p", "7p"])
+
+        ev, off = _parse_call_from_draw("m41414141", actor=1, target=0)
+        self.assertEqual((ev["type"], ev["pai"], off), ("daiminkan", "E", 1))
+
+        ev, off = _parse_call_from_draw("41m414141", actor=2, target=0)
+        self.assertEqual((ev["type"], ev["pai"], off), ("daiminkan", "E", 2))
+
+        ev, off = _parse_call_from_draw("414141m41", actor=3, target=0)
+        self.assertEqual((ev["type"], ev["pai"], off), ("daiminkan", "E", 3))
+
+    def test_tenhou6_meld_no_premature_trigger_and_pon_detected(self) -> None:
+        """Regression for dfe6441 (261219-8c325ebe East-3):
+
+        seat 3 has 'c252627' (chi 5p from seat 2) queued in draws, and seat 1 (viewer)
+        has 'p464646' (pon 發 from seat 0) queued in draws.
+        seat 0's discard of 1m must NOT prematurely trigger seat 3's chi; seat 2's 5p
+        must trigger seat 3's chi; and seat 0's subsequent 發 must trigger seat 1's pon.
+        """
+        # Minimal 1-kyoku Tenhou/6 log starting with dealer=2 (East-3: kyoku_num=2)
+        base_hand = [11, 12, 13, 21, 22, 23, 31, 32, 33, 41, 41, 46, 46]
+        klog = [
+            [2, 0, 0],  # East-3, 0 honba, 0 kyotaku -> oya = 2
+            [25000, 25000, 25000, 25000],
+            [11],  # dora indicator
+            [],
+            # seat 0: draws 1m, then draws 發(46) and discards both
+            base_hand, [11, 46], [60, 60],
+            # seat 1 (viewer): draws 2p, discards 2p, then pons seat 0's 發(46)
+            base_hand, [22, "p464646"], [60, 41],
+            # seat 2 (oya): draws 25(5p), discards 25(5p), then draws 3m
+            base_hand, [25, 13], [60, 60],
+            # seat 3: chis seat 2's 5p ('c252627'), discards 9p(29)
+            base_hand, ["c252627", 14], [29, 60],
+        ]
+        game_data = {"log": [klog], "name": ["p0", "viewer", "p2", "p3"]}
+        events, _ = tenhou6_to_mjai_events(game_data, viewer_seat=1)
+
+        # Find seat 3's chi: must target seat 2 on 5p
+        chis = [e for e in events if e["type"] == "chi"]
+        self.assertEqual(len(chis), 1)
+        self.assertEqual(chis[0]["actor"], 3)
+        self.assertEqual(chis[0]["target"], 2)
+        self.assertEqual(chis[0]["pai"], "5p")
+
+        # Find seat 0's discard of F (發): immediately followed by seat 1's pon F
+        f_idx = next(
+            i for i, e in enumerate(events) if e["type"] == "dahai" and e["actor"] == 0 and e["pai"] == "F"
+        )
+        self.assertEqual(events[f_idx + 1]["type"], "pon")
+        self.assertEqual(events[f_idx + 1]["actor"], 1)
+        self.assertEqual(events[f_idx + 1]["target"], 0)
+        self.assertEqual(events[f_idx + 1]["pai"], "F")
+
+        # _actual_action_after must recognize the viewer's pon (NOT pass!)
+        actual = _actual_action_after(events, f_idx, viewer_seat=1)
+        self.assertEqual(actual, ("call", "發", "ポン 發"))
+
+    def test_format_mikiri_option_ja_reach_and_red(self) -> None:
+        self.assertEqual(
+            format_mikiri_option_ja({"label": "reach+dahai 5pr (tedashi)", "mjai": {"type": "reach", "actor": 0}}),
+            ("riichi", "赤5p", "立直打 赤5p"),
+        )
+        self.assertEqual(
+            format_mikiri_option_ja({"label": "reach+dahai 5m (tedashi)", "mjai": {"type": "reach", "actor": 0}}),
+            ("riichi", "5m", "立直打 5m"),
+        )
+        self.assertEqual(
+            format_mikiri_option_ja({"label": "dahai 4s (tedashi)", "mjai": {"type": "dahai", "actor": 0, "pai": "4s"}}),
+            ("discard", "4s", "打 4s"),
+        )
+        self.assertEqual(
+            format_mikiri_option_ja({"label": "pass", "mjai": {"type": "none"}}),
+            ("pass", "", "スルー"),
+        )
+
+    def test_actual_action_after_skips_end_kyoku(self) -> None:
+        """Regression: opponent discard immediately followed by end_kyoku (ron/ryukyoku) must return None."""
+        events = [
+            {"type": "dahai", "actor": 2, "pai": "7p", "tsumogiri": False},
+            {"type": "end_kyoku"},
+        ]
+        self.assertIsNone(_actual_action_after(events, 0, viewer_seat=0))
+
+        events_reach = [
+            {"type": "dahai", "actor": 2, "pai": "7p", "tsumogiri": False},
+            {"type": "reach_accepted", "actor": 2},
+            {"type": "end_kyoku"},
+        ]
+        self.assertIsNone(_actual_action_after(events_reach, 0, viewer_seat=0))
+
+    def test_bot_pt_per_unit_4p_matches_mikiri_c_api(self) -> None:
+        # 4p C: weights=[3,3,9,1] -> 12500 * 16 / (1.5 * 10000) = 13.333333...
+        self.assertAlmostEqual(bot_pt_per_unit_4p("C"), 40.0 / 3.0, places=6)
+        # 4p B: weights=[6,6,6,1] -> 12500 * 19 / (1.5 * 10000) = 15.833333...
+        self.assertAlmostEqual(bot_pt_per_unit_4p("B"), 19.0 * 1.25 / 1.5, places=6)
+
+    def test_extract_tile_danger_summary(self) -> None:
+        probs = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] * (37 * 3)
+        # Set tile index 2 ("3m"), opponent 2 (上家) to 95% safe -> 5.0% deal-in
+        base = (2 * 3 + 2) * 7
+        probs[base] = 0.95
+        probs[base + 1] = 0.05
+        td = {"physical_tiles": 37, "opponents": 3, "classes": 7, "probs": probs}
+        summary = _extract_tile_danger_summary(td)
+        self.assertIsNotNone(summary)
+        self.assertIn("3m", summary)
+        self.assertEqual(summary["3m"], [0.0, 0.0, 5.0])
+
+
+class TestBoardSnapshotRegressions(unittest.TestCase):
+    """Regressions for coach/board_snapshot.py (442ada5)."""
+
+    def test_kandora_no_future_leak_before_ankan(self) -> None:
+        """Regression for 442ada5: dora_indicators must NOT leak future kan-dora before kan happens."""
+        hand0 = [11, 11, 11, 11, 21, 22, 23, 31, 32, 33, 41, 42, 43]
+        other = [12, 13, 14, 24, 25, 26, 34, 35, 36, 44, 45, 46, 47]
+        # seat 0 draws 19 on turn 1 (discards 19), then on turn 2 draws 29, declares ankan '111111a11',
+        # draws rinshan 39, discards 39. klog[2] contains BOTH initial dora (31) and kan-dora (21).
+        klog = [
+            [0, 0, 0],
+            [25000, 25000, 25000, 25000],
+            [31, 21],  # 1s (dora 2s) + kan-dora 1p (dora 2p)
+            [],
+            hand0, [19, 29, 39], [60, "111111a11", 60],
+            other, [15, 16], [60, 60],
+            other, [27, 28], [60, 60],
+            other, [37, 38], [60, 60],
+        ]
+
+        # Turn 1 (before ankan): only 1 dora indicator must be visible
+        snap_t1 = reconstruct_snapshot_from_klog(
+            klog, player_seat=0, target_turn=1, trigger_label="自摸 9m"
+        )
+        self.assertIsNotNone(snap_t1)
+        self.assertEqual(snap_t1.dora_indicators, ["1s"])
+        self.assertEqual(snap_t1.dora_tiles, ["2s"])
+
+        # Turn 2 after seat 0's ankan (seat 1's turn 2): 2 dora indicators must be visible
+        snap_t2 = reconstruct_snapshot_from_klog(
+            klog, player_seat=1, target_turn=2, trigger_label="自摸 6m"
+        )
+        self.assertIsNotNone(snap_t2)
+        self.assertEqual(snap_t2.dora_indicators, ["1s", "1p"])
+        self.assertEqual(snap_t2.dora_tiles, ["2s", "2p"])
+
+
+class TestShantenAndYakuRegressions(unittest.TestCase):
+    """Regressions for coach/shanten.py (bbdec1e, 20f65fb)."""
+
+    def test_omote_dora_and_red_dora_separated(self) -> None:
+        """Regression for bbdec1e: omote-dora and red-dora must be labeled separately without double counting."""
+        # Hand (13 tiles) + draw 9p, discard 9p -> tenpai waiting on 6p/9p? Let's make clear pinfu tanyao wait 3p/6p
+        # 2m 3m 4m | 4m 赤5m 6m | 4p 5p | 3s 4s 5s | 7s 7s + draw 9m -> discard 9m
+        hand = ["2m", "3m", "4m", "4m", "赤5m", "6m", "4p", "5p", "3s", "4s", "5s", "7s", "7s"]
+        out = analyze_action_effect(
+            hand=hand,
+            num_melds=0,
+            trigger_label="自摸 9m",
+            action="打 9m",
+            dora_tiles=["5m"],  # 赤5m is both omote-dora (1) AND red-dora (1) -> total 2 dora
+            round_wind="東",
+            seat_wind="南",
+        )
+        self.assertIsNotNone(out)
+        self.assertIn("表ドラ1", out)
+        self.assertIn("赤1", out)
+        # Pinfu(1) + Tanyao(1) + omote(1) + red(1) = 4 han (on 3p/6p wait; wait 3p/6p both tanyao+pinfu -> 計4翻)
+        self.assertIn("計4翻", out)
+
+    def test_yaku_nashi_dama_tenpai(self) -> None:
+        """Regression for 20f65fb: tenpai with no yaku must be explicitly marked as 役なし."""
+        # 1m 2m 3m | 4m 5m 6m | 7p 8p 9p | 2s 4s | 東 東 (seat=南, round=東 -> 東 is bakaze! use 西 instead)
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7p", "8p", "9p", "2s", "4s", "西", "西"]
+        out = analyze_action_effect(
+            hand=hand,
+            num_melds=0,
+            trigger_label="自摸 9s",
+            action="打 9s",
+            dora_tiles=["1p"],
+            round_wind="東",
+            seat_wind="南",
+        )
+        self.assertIsNotNone(out)
+        self.assertIn("役なし", out)
+
+    def test_live_ukeire_and_dead_tiles(self) -> None:
+        """Regression for 20f65fb: 4-visible tiles must be reported as 枯れ with 0 remaining."""
+        # Kanchan 3s wait (2s 4s) with all four 3s already visible in public_counts
+        hand = ["1m", "2m", "3m", "4m", "5m", "6m", "7p", "8p", "9p", "2s", "4s", "西", "西"]
+        public_counts = {"3s": 4}
+        out = analyze_action_effect(
+            hand=hand,
+            num_melds=0,
+            trigger_label="自摸 9s",
+            action="打 9s",
+            public_counts=public_counts,
+            round_wind="東",
+            seat_wind="南",
+        )
+        self.assertIsNotNone(out)
+        self.assertIn("枯れ", out)
+        self.assertIn("3s", out)
+
+
+class TestRendererRegressions(unittest.TestCase):
+    """Regressions for coach/renderer.py (645d555)."""
+
+    def test_dual_toggle_html_and_strip_idempotency(self) -> None:
+        dummy_m = MistakeEntry(
+            entry_index=0,
+            kyoku_id="kyoku-0-0",
+            kyoku_label="東1局",
+            end_status="流局",
+            turn_label="5巡目",
+            turn_num=5,
+            remaining_tiles=50,
+            player_seat=0,
+            player_wind="東",
+            is_dealer=True,
+            scores=[25000, 25000, 25000, 25000],
+            player_rank=1,
+            score_diff_top=0,
+            score_diff_last=0,
+            dora_indicators=["1m"],
+            dora_tiles=["2m"],
+            riichi_players=[],
+            hand=["1m", "2m", "3m", "4p", "5p", "6p", "7s", "8s", "9s", "東", "東", "白", "9m"],
+            melds=[],
+            trigger_label="自摸 4m",
+            player_action="打 白",
+            ai_action="打 9m",
+            ai_name="Miai C (東風)",
+            ev_label="pt",
+            player_ev=-0.5,
+            ai_ev=0.0,
+            ev_loss=0.5,
+            candidates=[CandidateAction(action="打 9m", ev=5.0, prob=95.0)],
+            kyoku_log=None,
+        )
+        mortal_rev = GameReview(
+            html_path=Path("dummy.html"),
+            ai_name="Mortal",
+            game_length="東風",
+            player_id=0,
+            player_name="tester",
+            rating="92.0",
+            rule="玉の間東喰赤",
+            players=["tester", "p1", "p2", "p3"],
+            total_entries=50,
+            mistakes=[dummy_m],
+        )
+        miai_rev = GameReview(
+            html_path=Path("dummy.html"),
+            ai_name="Miai C (東風)",
+            game_length="東風",
+            player_id=0,
+            player_name="tester",
+            rating="70.0%",
+            rule="玉の間東喰赤",
+            players=["tester", "p1", "p2", "p3"],
+            total_entries=50,
+            mistakes=[dummy_m],
+        )
+        res = CoachingResult(model="test-model", overall_summary="総評テスト", focus_themes=["テーマ1"], advices=[])
+        card_html = _build_dual_toggle_summary_html(
+            mortal_review=mortal_rev,
+            mortal_top=[dummy_m],
+            miai_review=miai_rev,
+            miai_top=[dummy_m],
+            miai_result=res,
+            miai_extras={0: {"mortal_agreed": True, "danger_notes": {"白": "上家3.2%"}}},
+            miai_s_threshold=0.40,
+            miai_a_threshold=0.15,
+            mortal_s_threshold=3.0,
+            mortal_a_threshold=1.5,
+            mortal_to_miai={0: {"verdict": "both_agree_same"}},
+        )
+        self.assertIn("gcSwitchAI", card_html)
+        self.assertIn('data-gc-panel="miai"', card_html)
+        self.assertIn('data-gc-panel="mortal"', card_html)
+        self.assertIn("🔴 両AI共通NG", card_html)
+        self.assertIn("上家3.2%", card_html)
+        # Stripping injected block must restore empty string cleanly
+        self.assertEqual(_strip_existing_coach_blocks(card_html), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

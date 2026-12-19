@@ -162,7 +162,7 @@ def get_api_key() -> str:
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not key:
         raise RuntimeError(
-            "GEMINI_API_KEY が設定されていません。.env または環境変数に GEMINI_API_KEY=... を設定してください。"
+            "GEMINI_API_KEY が設定されていません。.env に GEMINI_API_KEY=... を設定してください。"
         )
     return key
 
@@ -202,11 +202,54 @@ def select_top_mistakes(
     return filtered[:max_mistakes]
 
 
+def _format_miai_block_for_prompt(miai_info: dict | None) -> str:
+    if not miai_info:
+        return ""
+    # Mode A: Miai is primary AI; attach Mortal cross-check + Miai tile_danger
+    if "mortal_agreed" in miai_info:
+        lines: list[str] = []
+        if miai_info.get("mortal_agreed"):
+            ql = miai_info.get("mortal_qloss")
+            ql_s = f"（Mortal Q損={ql:.2f}）" if ql is not None else ""
+            lines.append(f"- 第2審判 Mortal の評価: 🔴 両AI完全一致（Mortal も同じ推奨手{ql_s}＝最優先の真の悪手）")
+        elif miai_info.get("mortal_rec"):
+            lines.append(f"- 第2審判 Mortal の評価: 参考（Mortal 推奨={miai_info['mortal_rec']}）")
+        danger_notes = miai_info.get("danger_notes") or {}
+        if danger_notes:
+            d_parts = [f"`{t}`({desc})" for t, desc in danger_notes.items()]
+            lines.append("- Miai推定 放銃危険度（他家別）: " + " / ".join(d_parts))
+        return ("\n" + "\n".join(lines)) if lines else ""
+
+    # Mode B: Mortal is primary AI; attach Miai secondary verdict
+    verdict_label = {
+        "both_agree_same": "🔴 両AI完全一致（Mortal・Miai ともに同じ推奨手＝最優先の真の悪手）",
+        "both_reject_diff": "🟡 両AIとも実戦を否定（ただし Miai は別解を推奨）",
+        "miai_supports_player": "🟢 Miai は実戦手を支持（AI間で見解が割れる局面）",
+    }.get(miai_info.get("verdict", ""), "")
+    bot_tag = f"Miai {miai_info.get('bot', 'C')} ({'東風' if miai_info.get('east_only', True) else '半荘'})"
+    top_k = miai_info.get("top_k") or []
+    top3_str = ", ".join(f"{o['action']}({o['prob']*100:.1f}%)" for o in top_k[:3])
+    act_p = miai_info.get("actual_prob")
+    act_p_str = f"{act_p*100:.1f}%" if act_p is not None else "0.0%"
+    ev_loss = miai_info.get("ev_loss")
+    ev_str = f" / EV差={ev_loss:.4f}" if ev_loss is not None else ""
+    lines = [
+        f"- 第2審判 {bot_tag} の評価: {verdict_label}",
+        f"  - Miai上位候補: {top3_str}（実戦 `{miai_info.get('actual_action', '')}` の支持率: {act_p_str}{ev_str}）",
+    ]
+    danger_notes = miai_info.get("danger_notes") or {}
+    if danger_notes:
+        d_parts = [f"`{t}`({desc})" for t, desc in danger_notes.items()]
+        lines.append(f"  - Miai推定 放銃危険度（他家別）: " + " / ".join(d_parts))
+    return "\n" + "\n".join(lines)
+
+
 def format_mistake_for_prompt(
     mistake_id: int,
     m: MistakeEntry,
     s_threshold: float = DEFAULT_S_THRESHOLD,
     a_threshold: float = DEFAULT_A_THRESHOLD,
+    miai_info: dict | None = None,
 ) -> str:
     hand_str = " ".join(m.hand)
     melds_str = (
@@ -303,6 +346,8 @@ def format_mistake_for_prompt(
         dora_riichi_line = f"- ドラ: {dora_str}（ドラ表: {', '.join(active_dora_indicators)}） / 局内リーチ: {riichi_str}"
         board_block = ""
 
+    miai_block = _format_miai_block_for_prompt(miai_info)
+
     return (
         f"### 局面 #{mistake_id} 【重要度: {sev_desc}】\n"
         f"- 局・巡目: {m.kyoku_label} {m.turn_label}（局結果: {m.end_status}）\n"
@@ -313,6 +358,7 @@ def format_mistake_for_prompt(
         f"- プレイヤーの選択: **{m.player_action}** ({m.ev_label}={player_ev_str}){player_shape_line}\n"
         f"- {m.ai_name} の最善: **{m.ai_action}** ({m.ev_label}={ai_ev_str} / 損失={m.ev_loss:.4f}){ai_shape_line}\n"
         f"- AI評価上位候補:\n" + "\n".join(cand_lines)
+        + miai_block
     )
 
 
@@ -321,16 +367,33 @@ def build_prompt(
     top_mistakes: list[MistakeEntry],
     s_threshold: float = DEFAULT_S_THRESHOLD,
     a_threshold: float = DEFAULT_A_THRESHOLD,
+    miai_by_entry: dict[int, dict] | None = None,
+    miai_game_summary: dict | None = None,
 ) -> str:
     scorecard = compute_game_scorecard(
         review, s_threshold=s_threshold, a_threshold=a_threshold
     )
+    miai_map = miai_by_entry or {}
     blocks = [
         format_mistake_for_prompt(
-            i, m, s_threshold=s_threshold, a_threshold=a_threshold
+            i,
+            m,
+            s_threshold=s_threshold,
+            a_threshold=a_threshold,
+            miai_info=miai_map.get(m.entry_index),
         )
         for i, m in enumerate(top_mistakes, start=1)
     ]
+    miai_score_line = ""
+    if miai_game_summary:
+        miai_score_line = (
+            f"\n- 第2審判 Miai {miai_game_summary.get('bot', 'C')}（東風）クロスチェック: "
+            f"一致率 `{miai_game_summary.get('match_rate', 0.0):.1f}%` "
+            f"（{miai_game_summary.get('matched_decisions', 0)}/{miai_game_summary.get('total_decisions', 0)}判断） / "
+            f"重要エラーうち 🔴両AI完全一致 `{miai_game_summary.get('both_agree_same', 0)}件`・"
+            f"🟡両AI別案 `{miai_game_summary.get('both_reject_diff', 0)}件`・"
+            f"🟢Miai実戦支持 `{miai_game_summary.get('miai_supports_player', 0)}件`"
+        )
     return f"""あなたは雀魂（玉の間・東風戦）に精通した上級者向けの実戦派麻雀コーチです。
 対象プレイヤー（{review.player_name}）は玉の間で打つ中上級者であり、基本的な牌効率・役・押し引きのセオリーはすでに理解しています。
 麻雀AI（{review.ai_name}）が算出した牌譜検討結果と盤面データをもとに、「中上級者が読んでも腑に落ちる核心的な差分」を日本語で解説してください。
@@ -338,8 +401,12 @@ def build_prompt(
 ## 前提ルール・厳守事項
 - ルール: {review.rule}（{review.game_length}戦 / 赤ドラ各1枚あり）
 - 雀魂の玉の間・東風戦は全4局の短期決戦かつ4着（ラス）のペナルティが大きいため、局進行・全員の点棒状況・順位（ラス回避・トップ維持・オーラス条件）を踏まえて解説すること。
-- この対局の総合スコア: AI Rating `{scorecard.rating_str}`（ランク {scorecard.grade}・{scorecard.grade_label}） / 一致率 `{scorecard.match_rate:.1f}%`（{scorecard.match_count}/{scorecard.total_entries}判断） / S級エラー `{scorecard.s_count}件`・A級エラー `{scorecard.a_count}件` / 1打平均損失 `{scorecard.avg_ev_loss:.3f}`
-- **総評の書き方**: S級エラー（致命傷）がある場合はそれを最優先で触れ、S級が0件の場合は大きな致命傷がなかった点も適切に評価すること。
+- この対局の総合スコア: AI Rating `{scorecard.rating_str}`（ランク {scorecard.grade}・{scorecard.grade_label}） / 一致率 `{scorecard.match_rate:.1f}%`（{scorecard.match_count}/{scorecard.total_entries}判断） / S級エラー `{scorecard.s_count}件`・A級エラー `{scorecard.a_count}件` / 1打平均損失 `{scorecard.avg_ev_loss:.3f}`{miai_score_line}
+- **総評の書き方**: S級エラー（致命傷）や「🔴 両AI完全一致（真の悪手）」がある場合はそれを最優先で触れ、S級が0件の場合は大きな致命傷がなかった点も適切に評価すること。
+- **第2審判 Miai（東風）の扱い（重要）**:
+  - 「🔴 両AI完全一致」の局面は、独立系2つのAIが同じ改善案を示しているため最優先で直すべき明確なエラーとして解説すること。
+  - 「🟢 Miai は実戦手を支持（AI割れ）」の局面では、プレイヤーを一方的に否定せず、「Mortal はこう見る一方、東風対応の Miai は実戦手を支持しており見解が割れる局面である」と両AIの観点の違い（例：東風オーラスの守備重視 vs アガリ速度重視など）をフェアに説明すること。
+  - 「Miai推定 放銃危険度（他家別）」が併記されている場合、押し引き判断の具体的根拠として活用すること。
 - **中上級者向けの解説スタイル（重要）**:
   - 「東風戦は速度が大事」「向聴数を落とすな」「受け入れを最大に」のような**初心者向けの一般論テンプレや、受け入れ枚数の単なる棒読みを禁止**する。
   - プレイヤーがその打牌を選びたくなる自然な意図（例：2枚切れ対子落とし、安牌残し、満貫確定の即リー、鳴きへの警戒など）を念頭に置いたうえで、**他家の進行・河（手出し/ツモ切り・副露・染め気配）・点棒状況・風牌の役割（絞り含む）・役の有無・ドラ・実残り枚数**から「それでもAIが別解を推す決定的な差分」に絞って書くこと。
@@ -425,6 +492,8 @@ def generate_coaching(
     max_retries: int = 2,
     s_threshold: float = DEFAULT_S_THRESHOLD,
     a_threshold: float = DEFAULT_A_THRESHOLD,
+    miai_by_entry: dict[int, dict] | None = None,
+    miai_game_summary: dict | None = None,
 ) -> CoachingResult:
     """Call Gemini API to generate structured Japanese coaching for the selected mistakes."""
     api_key = get_api_key()
@@ -434,6 +503,8 @@ def generate_coaching(
         top_mistakes,
         s_threshold=s_threshold,
         a_threshold=a_threshold,
+        miai_by_entry=miai_by_entry,
+        miai_game_summary=miai_game_summary,
     )
 
     payload = {
