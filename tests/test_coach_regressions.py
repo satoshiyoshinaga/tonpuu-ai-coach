@@ -437,10 +437,9 @@ class TestRendererRegressions(unittest.TestCase):
                 )
             return _FakeResp({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
 
-        with (
-            patch("coach.gemini_coach.urllib.request.urlopen", side_effect=_fake_urlopen),
-            patch("coach.gemini_coach.time.sleep") as mock_sleep,
-        ):
+        with patch("coach.gemini_coach.urllib.request.urlopen", side_effect=_fake_urlopen), patch(
+            "coach.gemini_coach.time.sleep"
+        ) as mock_sleep:
             raw, used_model = call_gemini_generate_content(
                 {"contents": []},
                 api_key="dummy-key",
@@ -467,10 +466,9 @@ class TestRendererRegressions(unittest.TestCase):
                 fp=io.BytesIO(b'{"error":{"code":400,"status":"INVALID_ARGUMENT"}}'),
             )
 
-        with (
-            patch("coach.gemini_coach.urllib.request.urlopen", side_effect=_fake_urlopen_400),
-            patch("coach.gemini_coach.time.sleep") as mock_sleep,
-        ):
+        with patch("coach.gemini_coach.urllib.request.urlopen", side_effect=_fake_urlopen_400), patch(
+            "coach.gemini_coach.time.sleep"
+        ) as mock_sleep:
             with self.assertRaises(RuntimeError) as ctx:
                 call_gemini_generate_content(
                     {"contents": []},
