@@ -10,14 +10,10 @@ Examples:
 from __future__ import annotations
 
 import argparse
-import json
 import os
-import ssl
-import urllib.error
-import urllib.request
 from pathlib import Path
 
-from .gemini_coach import API_BASE, DEFAULT_MODEL, get_api_key
+from .gemini_coach import DEFAULT_MODEL, call_gemini_generate_content
 from .portfolio import analyze_portfolio, render_portfolio_markdown
 from .portfolio_html import render_portfolio_html
 
@@ -46,9 +42,6 @@ akochan の数値は補助的な参考情報であり、判断基準は必ず Mo
 
 
 def generate_portfolio_llm_summary(markdown_data: str, model: str | None = None) -> str:
-    api_key = get_api_key()
-    model_name = model or os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL
-    url = f"{API_BASE}/{model_name}:generateContent?key={api_key}"
     payload = {
         "systemInstruction": {"parts": [{"text": PORTFOLIO_SYSTEM_PROMPT}]},
         "contents": [
@@ -64,19 +57,11 @@ def generate_portfolio_llm_summary(markdown_data: str, model: str | None = None)
         ],
         "generationConfig": {"temperature": 0.2},
     }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
+    body, _used_model = call_gemini_generate_content(
+        payload,
+        model=model,
+        timeout=90,
     )
-    ctx = ssl.create_default_context()
-    try:
-        with urllib.request.urlopen(req, context=ctx, timeout=90) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        err_text = e.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Gemini API error ({e.code}): {err_text[:400]}") from e
 
     candidates = body.get("candidates") or []
     parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []

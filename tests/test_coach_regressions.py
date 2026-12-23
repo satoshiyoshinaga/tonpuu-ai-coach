@@ -378,6 +378,110 @@ class TestRendererRegressions(unittest.TestCase):
             )
             self.assertTrue(has_gemini_coach(ok_html))
 
+    def test_gemini_fast_fallback_on_503_and_model_chain(self) -> None:
+        import io
+        import json
+        import os
+        import urllib.error
+        from unittest.mock import patch
+
+        from coach.gemini_coach import call_gemini_generate_content, resolve_model_chain
+
+        # 1. Model chain resolution & deduplication
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GEMINI_MODEL", None)
+            os.environ.pop("GEMINI_FALLBACK_MODELS", None)
+            self.assertEqual(
+                resolve_model_chain(),
+                ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-2.5-flash"],
+            )
+            self.assertEqual(
+                resolve_model_chain(model="gemini-3.7-flash"),
+                ["gemini-3.7-flash", "gemini-2.5-flash"],
+            )
+
+        with patch.dict(os.environ, {"GEMINI_FALLBACK_MODELS": ""}, clear=False):
+            self.assertEqual(resolve_model_chain(model="gemini-3.8-flash"), ["gemini-3.8-flash"])
+
+        with patch.dict(os.environ, {"GEMINI_FALLBACK_MODELS": "gemini-3.6-flash, gemini-2.5-flash"}, clear=False):
+            self.assertEqual(
+                resolve_model_chain(model="gemini-3.8-flash"),
+                ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-2.5-flash"],
+            )
+
+        # 2. Immediate fallback on 503 without sleeping
+        called_urls: list[str] = []
+
+        class _FakeResp:
+            def __init__(self, data: dict) -> None:
+                self._raw = json.dumps(data).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        def _fake_urlopen(req, timeout=None, context=None):  # type: ignore[no-untyped-def]
+            called_urls.append(req.full_url)
+            if "gemini-3.8-flash" in req.full_url:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    503,
+                    "Service Unavailable",
+                    hdrs=None,  # type: ignore[arg-type]
+                    fp=io.BytesIO(b'{"error":{"code":503,"status":"UNAVAILABLE"}}'),
+                )
+            return _FakeResp({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+
+        with (
+            patch("coach.gemini_coach.urllib.request.urlopen", side_effect=_fake_urlopen),
+            patch("coach.gemini_coach.time.sleep") as mock_sleep,
+        ):
+            raw, used_model = call_gemini_generate_content(
+                {"contents": []},
+                api_key="dummy-key",
+                model="gemini-3.8-flash",
+                fallback_models=["gemini-3.7-flash", "gemini-2.5-flash"],
+            )
+            self.assertEqual(used_model, "gemini-3.7-flash")
+            self.assertEqual(raw["candidates"][0]["content"]["parts"][0]["text"], "ok")
+            self.assertEqual(len(called_urls), 2)
+            self.assertIn("gemini-3.8-flash", called_urls[0])
+            self.assertIn("gemini-3.7-flash", called_urls[1])
+            mock_sleep.assert_not_called()
+
+        # 3. Non-retryable 400 error must NOT fallback
+        called_urls_400: list[str] = []
+
+        def _fake_urlopen_400(req, timeout=None, context=None):  # type: ignore[no-untyped-def]
+            called_urls_400.append(req.full_url)
+            raise urllib.error.HTTPError(
+                req.full_url,
+                400,
+                "Bad Request",
+                hdrs=None,  # type: ignore[arg-type]
+                fp=io.BytesIO(b'{"error":{"code":400,"status":"INVALID_ARGUMENT"}}'),
+            )
+
+        with (
+            patch("coach.gemini_coach.urllib.request.urlopen", side_effect=_fake_urlopen_400),
+            patch("coach.gemini_coach.time.sleep") as mock_sleep,
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                call_gemini_generate_content(
+                    {"contents": []},
+                    api_key="dummy-key",
+                    model="gemini-3.8-flash",
+                    fallback_models=["gemini-3.7-flash"],
+                )
+            self.assertIn("HTTP 400", str(ctx.exception))
+            self.assertEqual(len(called_urls_400), 1)
+            mock_sleep.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

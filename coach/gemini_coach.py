@@ -8,6 +8,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +21,9 @@ from .parser import GameReview, MistakeEntry
 from .shanten import analyze_action_effect
 
 DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ("gemini-3.7-flash", "gemini-2.5-flash")
+RETRYABLE_HTTP_STATUSES = (429, 500, 502, 503, 504)
+FALLBACK_HTTP_STATUSES = (404, 429, 500, 502, 503, 504)
 API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 DEFAULT_S_THRESHOLD = 3.0
@@ -469,10 +473,116 @@ def _build_ssl_context() -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
+def resolve_model_chain(
+    model: str | None = None,
+    fallback_models: Sequence[str] | None = None,
+) -> list[str]:
+    """Build an ordered, deduplicated list of Gemini models to try."""
+    primary = (model or os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL).strip()
+    if fallback_models is not None:
+        raw_fallbacks = [m.strip() for m in fallback_models if str(m).strip()]
+    else:
+        env_fallbacks = os.environ.get("GEMINI_FALLBACK_MODELS")
+        if env_fallbacks is not None:
+            raw_fallbacks = [m.strip() for m in env_fallbacks.split(",") if m.strip()]
+        else:
+            raw_fallbacks = list(DEFAULT_FALLBACK_MODELS)
+
+    chain: list[str] = []
+    for m in [primary, *raw_fallbacks]:
+        if m and m not in chain:
+            chain.append(m)
+    return chain
+
+
+def call_gemini_generate_content(
+    payload: dict,
+    *,
+    api_key: str | None = None,
+    model: str | None = None,
+    fallback_models: Sequence[str] | None = None,
+    timeout: int = 180,
+    max_retries: int = 2,
+) -> tuple[dict, str]:
+    """Call Gemini generateContent with fast model fallback on 5xx/429/404 errors.
+
+    When fallback models remain, transient HTTP/network errors switch immediately
+    to the next model without waiting, minimizing user-facing latency. Only the
+    final model in the chain performs short retries.
+    """
+    resolved_key = api_key or get_api_key()
+    models = resolve_model_chain(model=model, fallback_models=fallback_models)
+    data_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    last_exc: Exception | None = None
+    for idx, current_model in enumerate(models):
+        has_fallback = idx < len(models) - 1
+        model_retries = 0 if has_fallback else max_retries
+        url = f"{API_BASE}/{current_model}:generateContent"
+
+        for attempt in range(model_retries + 1):
+            req = urllib.request.Request(
+                url,
+                data=data_bytes,
+                headers={
+                    "Content-Type": "application/json; charset=utf-8",
+                    "x-goog-api-key": resolved_key,
+                },
+            )
+            try:
+                with urllib.request.urlopen(
+                    req, timeout=timeout, context=_build_ssl_context()
+                ) as resp:
+                    raw = json.loads(resp.read().decode("utf-8"))
+                    return raw, current_model
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode("utf-8", errors="replace")
+                last_exc = RuntimeError(
+                    f"Gemini API HTTP {exc.code} エラー ({current_model}): {body[:500]}"
+                )
+                if exc.code in FALLBACK_HTTP_STATUSES and has_fallback:
+                    print(
+                        f"[coach] Gemini HTTP {exc.code} on {current_model}, falling back immediately to {models[idx + 1]}...",
+                        flush=True,
+                    )
+                    break
+                if exc.code in RETRYABLE_HTTP_STATUSES and attempt < model_retries:
+                    wait_s = 2 * (attempt + 1)
+                    print(
+                        f"[coach] Gemini HTTP {exc.code} on {current_model}, retrying in {wait_s}s ({attempt + 1}/{model_retries})...",
+                        flush=True,
+                    )
+                    time.sleep(wait_s)
+                    continue
+                raise last_exc from exc
+            except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
+                last_exc = RuntimeError(
+                    f"Gemini API タイムアウト/通信エラー ({current_model}): {exc}"
+                )
+                if has_fallback:
+                    print(
+                        f"[coach] Gemini timeout/network error on {current_model} ({exc}), falling back immediately to {models[idx + 1]}...",
+                        flush=True,
+                    )
+                    break
+                if attempt < model_retries:
+                    wait_s = 2 * (attempt + 1)
+                    print(
+                        f"[coach] Gemini timeout/network error on {current_model} ({exc}), retrying in {wait_s}s ({attempt + 1}/{model_retries})...",
+                        flush=True,
+                    )
+                    time.sleep(wait_s)
+                    continue
+                raise last_exc from exc
+
+    raise RuntimeError(f"Gemini API 呼び出しに失敗しました: {last_exc}")
+
+
 def generate_coaching(
     review: GameReview,
     top_mistakes: list[MistakeEntry],
     model: str | None = None,
+    fallback_models: Sequence[str] | None = None,
     timeout: int = 180,
     max_retries: int = 2,
     s_threshold: float = DEFAULT_S_THRESHOLD,
@@ -481,8 +591,6 @@ def generate_coaching(
     miai_game_summary: dict | None = None,
 ) -> CoachingResult:
     """Call Gemini API to generate structured Japanese coaching for the selected mistakes."""
-    api_key = get_api_key()
-    model_name = model or os.environ.get("GEMINI_MODEL", DEFAULT_MODEL)
     prompt = build_prompt(
         review,
         top_mistakes,
@@ -501,54 +609,13 @@ def generate_coaching(
         },
     }
 
-    url = f"{API_BASE}/{model_name}:generateContent"
-    data_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-
-    raw = None
-    last_exc: Exception | None = None
-    for attempt in range(max_retries + 1):
-        req = urllib.request.Request(
-            url,
-            data=data_bytes,
-            headers={
-                "Content-Type": "application/json; charset=utf-8",
-                "x-goog-api-key": api_key,
-            },
-        )
-        try:
-            with urllib.request.urlopen(
-                req, timeout=timeout, context=_build_ssl_context()
-            ) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
-                break
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", errors="replace")
-            last_exc = RuntimeError(
-                f"Gemini API HTTP {exc.code} エラー ({model_name}): {body[:500]}"
-            )
-            if exc.code in (429, 500, 502, 503, 504) and attempt < max_retries:
-                wait_s = 3 * (attempt + 1)
-                print(
-                    f"[coach] Gemini HTTP {exc.code}, retrying in {wait_s}s ({attempt + 1}/{max_retries})...",
-                    flush=True,
-                )
-                time.sleep(wait_s)
-                continue
-            raise last_exc from exc
-        except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
-            last_exc = exc
-            if attempt < max_retries:
-                wait_s = 3 * (attempt + 1)
-                print(
-                    f"[coach] Gemini timeout/network error ({exc}), retrying in {wait_s}s ({attempt + 1}/{max_retries})...",
-                    flush=True,
-                )
-                time.sleep(wait_s)
-                continue
-            raise RuntimeError(f"Gemini API タイムアウト/通信エラー ({model_name}): {exc}") from exc
-
-    if raw is None:
-        raise RuntimeError(f"Gemini API 呼び出しに失敗しました: {last_exc}")
+    raw, used_model = call_gemini_generate_content(
+        payload,
+        model=model,
+        fallback_models=fallback_models,
+        timeout=timeout,
+        max_retries=max_retries,
+    )
 
     try:
         text = raw["candidates"][0]["content"]["parts"][0]["text"]
@@ -575,7 +642,7 @@ def generate_coaching(
 
     advices.sort(key=lambda a: a.mistake_id)
     return CoachingResult(
-        model=model_name,
+        model=used_model,
         overall_summary=str(parsed.get("overall_summary", "")).strip(),
         focus_themes=[str(t).strip() for t in parsed.get("focus_themes", []) if str(t).strip()],
         advices=advices,
