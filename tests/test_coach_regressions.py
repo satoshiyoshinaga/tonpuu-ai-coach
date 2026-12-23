@@ -393,24 +393,25 @@ class TestRendererRegressions(unittest.TestCase):
             os.environ.pop("GEMINI_FALLBACK_MODELS", None)
             self.assertEqual(
                 resolve_model_chain(),
-                ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-2.5-flash"],
+                ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
             )
             self.assertEqual(
-                resolve_model_chain(model="gemini-3.7-flash"),
-                ["gemini-3.7-flash", "gemini-2.5-flash"],
+                resolve_model_chain(model="gemini-3.5-flash-lite"),
+                ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
             )
 
         with patch.dict(os.environ, {"GEMINI_FALLBACK_MODELS": ""}, clear=False):
             self.assertEqual(resolve_model_chain(model="gemini-3.8-flash"), ["gemini-3.8-flash"])
 
-        with patch.dict(os.environ, {"GEMINI_FALLBACK_MODELS": "gemini-3.6-flash, gemini-2.5-flash"}, clear=False):
+        with patch.dict(os.environ, {"GEMINI_FALLBACK_MODELS": "gemini-3.6-flash, gemini-3.5-flash-lite"}, clear=False):
             self.assertEqual(
                 resolve_model_chain(model="gemini-3.8-flash"),
-                ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-2.5-flash"],
+                ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"],
             )
 
-        # 2. Immediate fallback on 503 without sleeping
+        # 2. Immediate fallback on 503 without sleeping, with capped timeout on primary
         called_urls: list[str] = []
+        called_timeouts: list[int | None] = []
 
         class _FakeResp:
             def __init__(self, data: dict) -> None:
@@ -427,6 +428,7 @@ class TestRendererRegressions(unittest.TestCase):
 
         def _fake_urlopen(req, timeout=None, context=None):  # type: ignore[no-untyped-def]
             called_urls.append(req.full_url)
+            called_timeouts.append(timeout)
             if "gemini-3.8-flash" in req.full_url:
                 raise urllib.error.HTTPError(
                     req.full_url,
@@ -444,13 +446,16 @@ class TestRendererRegressions(unittest.TestCase):
                 {"contents": []},
                 api_key="dummy-key",
                 model="gemini-3.8-flash",
-                fallback_models=["gemini-3.7-flash", "gemini-2.5-flash"],
+                fallback_models=["gemini-3.5-flash-lite"],
+                timeout=180,
+                fallback_timeout=45,
             )
-            self.assertEqual(used_model, "gemini-3.7-flash")
+            self.assertEqual(used_model, "gemini-3.5-flash-lite")
             self.assertEqual(raw["candidates"][0]["content"]["parts"][0]["text"], "ok")
             self.assertEqual(len(called_urls), 2)
             self.assertIn("gemini-3.8-flash", called_urls[0])
-            self.assertIn("gemini-3.7-flash", called_urls[1])
+            self.assertIn("gemini-3.5-flash-lite", called_urls[1])
+            self.assertEqual(called_timeouts, [45, 180])
             mock_sleep.assert_not_called()
 
         # 3. Non-retryable 400 error must NOT fallback

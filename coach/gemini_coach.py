@@ -21,7 +21,8 @@ from .parser import GameReview, MistakeEntry
 from .shanten import analyze_action_effect
 
 DEFAULT_MODEL = "gemini-3.8-flash"
-DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ("gemini-3.7-flash", "gemini-2.5-flash")
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+DEFAULT_FALLBACK_TIMEOUT = 45
 RETRYABLE_HTTP_STATUSES = (429, 500, 502, 503, 504)
 FALLBACK_HTTP_STATUSES = (404, 429, 500, 502, 503, 504)
 API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -502,13 +503,15 @@ def call_gemini_generate_content(
     model: str | None = None,
     fallback_models: Sequence[str] | None = None,
     timeout: int = 180,
+    fallback_timeout: int = DEFAULT_FALLBACK_TIMEOUT,
     max_retries: int = 2,
 ) -> tuple[dict, str]:
     """Call Gemini generateContent with fast model fallback on 5xx/429/404 errors.
 
     When fallback models remain, transient HTTP/network errors switch immediately
-    to the next model without waiting, minimizing user-facing latency. Only the
-    final model in the chain performs short retries.
+    to the next model without waiting, and per-request timeout is capped at
+    `fallback_timeout` to avoid hanging on overloaded primary models. Only the
+    final model in the chain uses full `timeout` and performs short retries.
     """
     resolved_key = api_key or get_api_key()
     models = resolve_model_chain(model=model, fallback_models=fallback_models)
@@ -518,6 +521,7 @@ def call_gemini_generate_content(
     for idx, current_model in enumerate(models):
         has_fallback = idx < len(models) - 1
         model_retries = 0 if has_fallback else max_retries
+        req_timeout = min(timeout, fallback_timeout) if has_fallback else timeout
         url = f"{API_BASE}/{current_model}:generateContent"
 
         for attempt in range(model_retries + 1):
@@ -531,7 +535,7 @@ def call_gemini_generate_content(
             )
             try:
                 with urllib.request.urlopen(
-                    req, timeout=timeout, context=_build_ssl_context()
+                    req, timeout=req_timeout, context=_build_ssl_context()
                 ) as resp:
                     raw = json.loads(resp.read().decode("utf-8"))
                     return raw, current_model
