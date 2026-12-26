@@ -143,6 +143,7 @@ def run_coach_on_report(
     miai_s_threshold: float = DEFAULT_MIAI_S_THRESHOLD,
     miai_a_threshold: float = DEFAULT_MIAI_A_THRESHOLD,
     inbox_dir: str | Path | None = None,
+    enable_gemini: bool = False,
 ) -> Path | None:
     path = Path(html_path).resolve()
     if not path.is_file():
@@ -222,27 +223,39 @@ def run_coach_on_report(
             )
             return None
 
-        try:
-            result = generate_coaching(
-                primary_review,
-                primary_top,
-                model=model,
-                s_threshold=primary_s,
-                a_threshold=primary_a,
-                miai_by_entry=primary_extras,
-                miai_game_summary=None if miai_bundle else miai_game_summary,
-            )
-        except Exception as exc:
+        if not enable_gemini:
             print(
-                f"[coach] Gemini API failed ({exc}); injecting scorecard & table view without text advice.",
+                "[coach] Miai 数値評価＋計算済みファクトモードで出力します（Gemini 文章解説はオフ）。",
                 flush=True,
             )
             result = CoachingResult(
-                model=f"{model or DEFAULT_MODEL} (API失敗・盤面のみ表示)",
-                overall_summary=f"※Gemini API エラー（{exc}）のため文章解説はスキップされましたが、スコアカードと A級以上ミスの卓上ビューを表示しています。",
+                model="Miai 数値評価＋計算済みファクト",
+                overall_summary="",
                 focus_themes=[],
                 advices=[],
             )
+        else:
+            try:
+                result = generate_coaching(
+                    primary_review,
+                    primary_top,
+                    model=model,
+                    s_threshold=primary_s,
+                    a_threshold=primary_a,
+                    miai_by_entry=primary_extras,
+                    miai_game_summary=None if miai_bundle else miai_game_summary,
+                )
+            except Exception as exc:
+                print(
+                    f"[coach] Gemini API failed ({exc}); injecting scorecard & table view without text advice.",
+                    flush=True,
+                )
+                result = CoachingResult(
+                    model=f"{model or DEFAULT_MODEL} (API失敗・盤面のみ表示)",
+                    overall_summary=f"※Gemini API エラー（{exc}）のため文章解説はスキップされましたが、スコアカードと A級以上ミスの卓上ビューを表示しています。",
+                    focus_themes=[],
+                    advices=[],
+                )
 
     if miai_bundle is not None:
         miai_bundle["miai_result"] = result
@@ -335,6 +348,11 @@ def main(argv: list[str] | None = None) -> int:
         choices=["A", "B", "C", "H"],
         help="Miai ボットID（デフォルト: C=ラス回避）",
     )
+    parser.add_argument(
+        "--with-gemini",
+        action="store_true",
+        help="Gemini API による文章解説も生成する（デフォルトは Miai 評価＋計算済みファクトのみ）",
+    )
     args = parser.parse_args(argv)
 
     run_coach_on_report(
@@ -349,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         enable_miai=not args.no_miai,
         miai_bot=args.miai_bot,
+        enable_gemini=args.with_gemini,
     )
     return 0
 

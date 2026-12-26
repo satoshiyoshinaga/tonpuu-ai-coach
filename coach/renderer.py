@@ -5,7 +5,7 @@ import html
 import re
 from pathlib import Path
 
-from .board_snapshot import reconstruct_snapshot_from_klog
+from .board_snapshot import compute_public_counts, reconstruct_snapshot_from_klog
 from .gemini_coach import (
     DEFAULT_A_THRESHOLD,
     DEFAULT_S_THRESHOLD,
@@ -14,8 +14,10 @@ from .gemini_coach import (
     MistakeAdvice,
     classify_severity,
     compute_game_scorecard,
+    format_mistake_for_prompt,
 )
 from .parser import GameReview, MistakeEntry
+from .shanten import analyze_action_effect
 from .table_renderer import TABLE_CSS, render_table_and_hand_html
 
 STYLE_START = "<!-- GEMINI_COACH_STYLE_START -->"
@@ -370,6 +372,187 @@ COACH_CSS = f"""{STYLE_START}<style>
   margin: 4px 0 8px 0;
   font-size: 0.84rem;
   color: #475569;
+}}
+.gc-fact-panel {{
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}}
+.gc-fact-section {{
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 9px 11px;
+}}
+.gc-fact-title {{
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #475569;
+  letter-spacing: 0.02em;
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}}
+.gc-cand-rows {{
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}}
+.gc-cand-row {{
+  display: grid;
+  grid-template-columns: 112px 1fr 52px 62px;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+}}
+.gc-cand-act {{
+  font-weight: 600;
+  color: #0f172a;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}}
+.gc-tag {{
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.3;
+}}
+.gc-tag-ai {{
+  background: #dbeafe;
+  color: #1d4ed8;
+}}
+.gc-tag-player {{
+  background: #fee2e2;
+  color: #b91c1c;
+}}
+.gc-tag-same {{
+  background: #f1f5f9;
+  color: #475569;
+  font-weight: 600;
+}}
+.gc-bar-track {{
+  height: 8px;
+  background: #f1f5f9;
+  border-radius: 999px;
+  overflow: hidden;
+}}
+.gc-bar-fill {{
+  height: 100%;
+  border-radius: 999px;
+  background: #94a3b8;
+}}
+.gc-bar-fill-ai {{
+  background: #2563eb;
+}}
+.gc-bar-fill-player {{
+  background: #dc2626;
+}}
+.gc-cand-prob {{
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: #1e293b;
+}}
+.gc-cand-logit {{
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: #64748b;
+  font-size: 0.78rem;
+}}
+.gc-shape-rows {{
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.83rem;
+}}
+.gc-shape-row {{
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.45;
+}}
+.gc-danger-table {{
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}}
+.gc-danger-table th {{
+  text-align: right;
+  font-weight: 600;
+  color: #64748b;
+  padding: 3px 6px;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 0.76rem;
+}}
+.gc-danger-table th:first-child,
+.gc-danger-table td:first-child {{
+  text-align: left;
+  padding-left: 2px;
+}}
+.gc-danger-table td {{
+  text-align: right;
+  padding: 4px 6px;
+  border-bottom: 1px solid #f1f5f9;
+}}
+.gc-danger-table tr:last-child td {{
+  border-bottom: none;
+}}
+.gc-danger-high {{
+  color: #b91c1c;
+  background: #fef2f2;
+  font-weight: 700;
+  border-radius: 4px;
+}}
+.gc-danger-mid {{
+  color: #b45309;
+  background: #fffbeb;
+  font-weight: 600;
+  border-radius: 4px;
+}}
+.gc-danger-low {{
+  color: #15803d;
+  font-weight: 600;
+}}
+.gc-danger-riichi-th {{
+  color: #b91c1c !important;
+}}
+.gc-cross-row {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}}
+.gc-cross-info {{
+  font-size: 0.83rem;
+  color: #334155;
+}}
+.gc-copy-btn {{
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}}
+.gc-copy-btn:hover {{
+  background: #e2e8f0;
+  border-color: #94a3b8;
+}}
+.gc-copy-btn.gc-copied {{
+  background: #dcfce7;
+  border-color: #4ade80;
+  color: #166534;
 }}
 {TABLE_CSS}
 </style>{STYLE_END}"""
@@ -796,6 +979,246 @@ def _build_miai_scorecard_html(
     )
 
 
+def _danger_cell_cls(val: float) -> str:
+    if val >= 10.0:
+        return "gc-danger-high"
+    if val >= 5.0:
+        return "gc-danger-mid"
+    if val <= 2.0:
+        return "gc-danger-low"
+    return ""
+
+
+def _extract_discard_tile(action: str) -> str | None:
+    if action.startswith("打 "):
+        return action[2:].strip()
+    return None
+
+
+def _build_miai_fact_panel_html(
+    rank_i: int,
+    m: MistakeEntry,
+    ex: dict,
+    s_threshold: float,
+    a_threshold: float,
+) -> str:
+    """Build deterministic Miai evaluation + calculated fact panel (no LLM prose)."""
+    top_k = ex.get("top_k") or []
+    cand_rows_data: list[dict] = []
+    seen_actions: set[str] = set()
+    if top_k:
+        for item in top_k[:4]:
+            act = str(item.get("action", ""))
+            seen_actions.add(act)
+            cand_rows_data.append(
+                {
+                    "action": act,
+                    "prob": float(item.get("prob", 0.0)) * 100.0,
+                    "logit": item.get("logit"),
+                    "is_ai": act == m.ai_action,
+                    "is_player": act == m.player_action,
+                }
+            )
+    else:
+        for c in m.candidates[:4]:
+            seen_actions.add(c.action)
+            cand_rows_data.append(
+                {
+                    "action": c.action,
+                    "prob": float(c.prob) if c.prob is not None else 0.0,
+                    "logit": c.ev,
+                    "is_ai": c.action == m.ai_action,
+                    "is_player": c.action == m.player_action,
+                }
+            )
+
+    if m.player_action not in seen_actions:
+        found = next((x for x in top_k if x.get("action") == m.player_action), None)
+        act_prob_raw = ex.get("actual_prob")
+        cand_rows_data.append(
+            {
+                "action": m.player_action,
+                "prob": float(act_prob_raw) * 100.0 if act_prob_raw is not None else 0.0,
+                "logit": found.get("logit") if found else None,
+                "is_ai": False,
+                "is_player": True,
+            }
+        )
+
+    cand_rows_html: list[str] = []
+    for r in cand_rows_data:
+        tags = ""
+        if r["is_ai"]:
+            tags += '<span class="gc-tag gc-tag-ai">AI</span>'
+        if r["is_player"]:
+            tags += '<span class="gc-tag gc-tag-player">実戦</span>'
+        bar_cls = (
+            "gc-bar-fill-ai"
+            if r["is_ai"]
+            else ("gc-bar-fill-player" if r["is_player"] else "")
+        )
+        w = max(1.5, min(100.0, r["prob"])) if r["prob"] > 0.05 else 0.0
+        logit_s = f"{r['logit']:+.2f}" if r["logit"] is not None else "-"
+        cand_rows_html.append(
+            f'<div class="gc-cand-row">'
+            f'  <div class="gc-cand-act">{html.escape(r["action"])}{tags}</div>'
+            f'  <div class="gc-bar-track"><div class="gc-bar-fill {bar_cls}" style="width:{w:.1f}%"></div></div>'
+            f'  <div class="gc-cand-prob">{r["prob"]:.1f}%</div>'
+            f'  <div class="gc-cand-logit">{html.escape(logit_s)}</div>'
+            f'</div>'
+        )
+    cand_section = (
+        f'<div class="gc-fact-section">'
+        f'  <div class="gc-fact-title"><span>Miai 候補評価（確率 / logit）</span><span>pt損 <strong>{m.ev_loss:.3f}</strong></span></div>'
+        f'  <div class="gc-cand-rows">{"".join(cand_rows_html)}</div>'
+        f'</div>'
+    )
+
+    snap = reconstruct_snapshot_from_klog(
+        m.kyoku_log,
+        player_seat=m.player_seat,
+        target_turn=m.turn_num,
+        trigger_label=m.trigger_label,
+    )
+    active_dora_tiles = snap.dora_tiles if (snap and snap.dora_tiles) else m.dora_tiles
+    public_counts = compute_public_counts(snap)
+    round_wind = next((w for w in ("東", "南", "西", "北") if w in m.kyoku_label), "東")
+    num_melds = len(m.melds)
+
+    riichi_hint: str | None = None
+    for cand_act in [m.ai_action] + [c.action for c in m.candidates[:4]]:
+        if cand_act.startswith("打"):
+            riichi_hint = cand_act.removeprefix("打").strip()
+            break
+
+    ai_shape = analyze_action_effect(
+        m.hand,
+        num_melds,
+        m.trigger_label,
+        m.ai_action,
+        public_counts=public_counts,
+        melds=m.melds,
+        dora_tiles=active_dora_tiles,
+        round_wind=round_wind,
+        seat_wind=m.player_wind,
+        riichi_discard_hint=riichi_hint,
+    )
+    player_shape = analyze_action_effect(
+        m.hand,
+        num_melds,
+        m.trigger_label,
+        m.player_action,
+        public_counts=public_counts,
+        melds=m.melds,
+        dora_tiles=active_dora_tiles,
+        round_wind=round_wind,
+        seat_wind=m.player_wind,
+        riichi_discard_hint=riichi_hint,
+    )
+    shape_section = ""
+    if ai_shape or player_shape:
+        same_badge = (
+            '<span class="gc-tag gc-tag-same">向聴・受け入れ同一</span>'
+            if (ai_shape and player_shape and ai_shape == player_shape)
+            else ""
+        )
+        shape_section = (
+            f'<div class="gc-fact-section">'
+            f'  <div class="gc-fact-title"><span>進行・受け入れ（計算値）</span>{same_badge}</div>'
+            f'  <div class="gc-shape-rows">'
+            f'    <div class="gc-shape-row"><span class="gc-tag gc-tag-ai">AI {html.escape(m.ai_action)}</span><span>{html.escape(ai_shape or "-")}</span></div>'
+            f'    <div class="gc-shape-row"><span class="gc-tag gc-tag-player">実戦 {html.escape(m.player_action)}</span><span>{html.escape(player_shape or "-")}</span></div>'
+            f'  </div>'
+            f'</div>'
+        )
+
+    tile_danger = ex.get("tile_danger") or {}
+    danger_section = ""
+    if tile_danger:
+        riichi_rels: set[int] = set()
+        if snap and getattr(snap, "seats", None):
+            for seat_obj in snap.seats:
+                if getattr(seat_obj, "is_riichi", False):
+                    rel = (seat_obj.seat - m.player_seat) % 4
+                    if rel in (1, 2, 3):
+                        riichi_rels.add(rel)
+
+        target_tiles: list[tuple[str, bool, bool]] = []
+        seen_t: set[str] = set()
+        for r in cand_rows_data:
+            t = _extract_discard_tile(r["action"])
+            if t and t in tile_danger and t not in seen_t:
+                seen_t.add(t)
+                target_tiles.append((t, r["is_ai"], r["is_player"]))
+
+        if target_tiles:
+            th1 = '<th class="gc-danger-riichi-th">下家(立直)</th>' if 1 in riichi_rels else "<th>下家</th>"
+            th2 = '<th class="gc-danger-riichi-th">対面(立直)</th>' if 2 in riichi_rels else "<th>対面</th>"
+            th3 = '<th class="gc-danger-riichi-th">上家(立直)</th>' if 3 in riichi_rels else "<th>上家</th>"
+            rows_html = []
+            for t, is_ai, is_pl in target_tiles:
+                vals = tile_danger[t]
+                v1, v2, v3 = float(vals[0]), float(vals[1]), float(vals[2])
+                tags = ""
+                if is_ai:
+                    tags += ' <span class="gc-tag gc-tag-ai">AI</span>'
+                if is_pl:
+                    tags += ' <span class="gc-tag gc-tag-player">実戦</span>'
+                rows_html.append(
+                    f"<tr>"
+                    f"<td><strong>{html.escape(t)}</strong>{tags}</td>"
+                    f'<td class="{_danger_cell_cls(v1)}">{v1:.1f}%</td>'
+                    f'<td class="{_danger_cell_cls(v2)}">{v2:.1f}%</td>'
+                    f'<td class="{_danger_cell_cls(v3)}">{v3:.1f}%</td>'
+                    f"</tr>"
+                )
+            danger_section = (
+                f'<div class="gc-fact-section">'
+                f'  <div class="gc-fact-title"><span>Miai 推定放銃危険度（他家別）</span></div>'
+                f'  <table class="gc-danger-table">'
+                f'    <thead><tr><th>打牌</th>{th1}{th2}{th3}</tr></thead>'
+                f'    <tbody>{"".join(rows_html)}</tbody>'
+                f'  </table>'
+                f'</div>'
+            )
+
+    if ex.get("mortal_agreed"):
+        ql = ex.get("mortal_qloss")
+        ql_s = f"（Q損 {ql:.2f}）" if ql is not None else ""
+        cross_text = f"🔴 両AI完全一致：Mortal も <strong>{html.escape(m.ai_action)}</strong> 推奨{html.escape(ql_s)}"
+    elif ex.get("mortal_rec"):
+        cross_text = f"🟡 第2審判 Mortal 推奨: <strong>{html.escape(str(ex['mortal_rec']))}</strong>"
+    else:
+        cross_text = "第2審判 Mortal: 大きな差なし／参考"
+
+    prompt_text = (
+        format_mistake_for_prompt(
+            rank_i,
+            m,
+            s_threshold=s_threshold,
+            a_threshold=a_threshold,
+            miai_info=ex,
+        )
+        + "\n\nこの局面で、Miai の推奨と実戦の選択の決定的な差分を中上級者向けに解説してください。"
+    )
+    textarea_id = f"gc-copy-src-{rank_i}"
+    cross_section = (
+        f'<div class="gc-fact-section">'
+        f'  <div class="gc-cross-row">'
+        f'    <div class="gc-cross-info">{cross_text}</div>'
+        f'    <button type="button" class="gc-copy-btn" data-copy-target="{textarea_id}" onclick="gcCopyFact(this)">📋 局面をコピーして AGY に聞く</button>'
+        f'    <textarea id="{textarea_id}" style="display:none">{html.escape(prompt_text)}</textarea>'
+        f'  </div>'
+        f'</div>'
+    )
+
+    return (
+        f'<div class="gc-fact-panel">'
+        f'{cand_section}{shape_section}{danger_section}{cross_section}'
+        f'</div>'
+    )
+
+
 def _build_dual_toggle_summary_html(
     mortal_review: GameReview,
     mortal_top: list[MistakeEntry],
@@ -843,42 +1266,52 @@ def _build_dual_toggle_summary_html(
             adv = advice_by_idx.get(m.entry_index)
             ex = miai_extras.get(m.entry_index) or {}
             sev = classify_severity(m.ev_loss, s_threshold=miai_s_threshold, a_threshold=miai_a_threshold)
-            headline = html.escape(adv.headline if adv else f"{m.player_action} → {m.ai_action}")
             table_html = _render_mistake_table_html(m)
             agree_badge = (
                 '<span class="gc-miai-badge gc-miai-agree">🔴 両AI共通NG</span>'
                 if ex.get("mortal_agreed")
                 else ""
             )
-            cands_str = " / ".join(
-                f"{c.action} {c.prob:.1f}%" for c in m.candidates[:3] if c.prob is not None
-            )
-            cands_html = f'<div class="gc-cand-mini">候補: {html.escape(cands_str)}</div>' if cands_str else ""
-            dnotes = ex.get("danger_notes") or {}
-            danger_html = ""
-            if dnotes:
-                d_str = " / ".join(f"{t}[{desc}]" for t, desc in dnotes.items())
-                danger_html = f'<div class="gc-danger-chip">⚠️ 放銃危険度: {html.escape(d_str)}</div>'
-            advice_body = ""
             if adv:
-                advice_body = (
+                headline_html = f'<br><strong>{html.escape(adv.headline)}</strong>'
+                cands_str = " / ".join(
+                    f"{c.action} {c.prob:.1f}%" for c in m.candidates[:3] if c.prob is not None
+                )
+                cands_html = f'<div class="gc-cand-mini">候補: {html.escape(cands_str)}</div>' if cands_str else ""
+                dnotes = ex.get("danger_notes") or {}
+                danger_html = ""
+                if dnotes:
+                    d_str = " / ".join(f"{t}[{desc}]" for t, desc in dnotes.items())
+                    danger_html = f'<div class="gc-danger-chip">⚠️ 放銃危険度: {html.escape(d_str)}</div>'
+                right_panel = (
                     f'<div class="gc-summary-advice">'
                     f'<div><strong>Miai ({html.escape(m.ai_action)}) の意図:</strong> {html.escape(adv.why_ai_prefers)}</div>'
                     f'<div style="margin-top:4px"><strong>{html.escape(m.player_action)} の損失点:</strong> {html.escape(adv.why_player_loses)}</div>'
                     f'<div class="gc-summary-takeaway">💡 {html.escape(adv.takeaway)}</div>'
                     f'</div>'
                 )
+            else:
+                headline_html = ""
+                cands_html = ""
+                danger_html = ""
+                right_panel = _build_miai_fact_panel_html(
+                    rank_i,
+                    m,
+                    ex,
+                    s_threshold=miai_s_threshold,
+                    a_threshold=miai_a_threshold,
+                )
             miai_items.append(
                 f'<li class="gc-item-{html.escape(sev)}">'
                 f'{_severity_badge_html(sev)}{agree_badge}'
                 f' <strong>#{rank_i} '
                 f'<a href="#{html.escape(m.kyoku_id)}">{html.escape(m.kyoku_label)} {html.escape(m.turn_label)}</a></strong>'
-                f'（{html.escape(m.player_action)} → <strong>{html.escape(m.ai_action)}</strong> / pt損 <strong>{m.ev_loss:.3f}</strong>）<br>'
-                f'<strong>{headline}</strong>'
+                f'（{html.escape(m.player_action)} → <strong>{html.escape(m.ai_action)}</strong> / pt損 <strong>{m.ev_loss:.3f}</strong>）'
+                f'{headline_html}'
                 f'{cands_html}{danger_html}'
                 f'<div class="gc-mistake-body">'
                 f'  <div class="gc-mistake-board">{table_html}</div>'
-                f'  <div class="gc-mistake-text">{advice_body}</div>'
+                f'  <div class="gc-mistake-text">{right_panel}</div>'
                 f'</div>'
                 f'</li>'
             )
@@ -946,6 +1379,20 @@ def _build_dual_toggle_summary_html(
         "p.classList.toggle('gc-ai-panel-active', p.getAttribute('data-gc-panel')===target);"
         "});"
         "}"
+        "function gcCopyFact(btn){"
+        "var id=btn.getAttribute('data-copy-target');"
+        "var el=document.getElementById(id);"
+        "if(!el)return;"
+        "var txt=el.value||el.textContent||'';"
+        "if(navigator.clipboard&&navigator.clipboard.writeText){"
+        "navigator.clipboard.writeText(txt).then(function(){"
+        "var orig=btn.textContent;"
+        "btn.textContent='✅ コピーしました';"
+        "btn.classList.add('gc-copied');"
+        "setTimeout(function(){btn.textContent=orig;btn.classList.remove('gc-copied');},1800);"
+        "});"
+        "}"
+        "}"
         "</script>"
     )
 
@@ -957,7 +1404,7 @@ def _build_dual_toggle_summary_html(
         f'  <button type="button" class="gc-ai-tab gc-ai-tab-active" onclick="gcSwitchAI(\'miai\', this)">🤖 {html.escape(miai_review.ai_name)}（メイン・{len(miai_top)}件）</button>'
         f'  <button type="button" class="gc-ai-tab" onclick="gcSwitchAI(\'mortal\', this)">🀄 {html.escape(mortal_review.ai_name)}（{len(mortal_top)}件）</button>'
         f'</div>'
-        f'<div class="gemini-coach-meta">プレイヤー: {html.escape(mortal_review.player_name)}（{html.escape(mortal_review.rule)}） / 解説モデル: {html.escape(miai_result.model)}</div>'
+        f'<div class="gemini-coach-meta">プレイヤー: {html.escape(mortal_review.player_name)}（{html.escape(mortal_review.rule)}） / モード: {html.escape(miai_result.model)}</div>'
         f'{miai_panel}'
         f'{mortal_panel}'
         f'{toggle_js}'

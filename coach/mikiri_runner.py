@@ -1065,6 +1065,8 @@ def build_miai_game_review(
             "mortal_rec": mortal_rec,
             "top_prob": d.get("top_prob", 0.0),
             "actual_prob": d.get("actual_prob"),
+            "top_k": d.get("top_k", [])[:5],
+            "tile_danger": td_map,
             "danger_notes": danger_notes,
             "verdict": "both_agree_same" if mortal_agreed else "miai_only",
         }

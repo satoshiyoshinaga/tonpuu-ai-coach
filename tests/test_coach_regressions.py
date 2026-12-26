@@ -250,6 +250,54 @@ class TestShantenAndYakuRegressions(unittest.TestCase):
         self.assertIn("枯れ", out)
         self.assertIn("3s", out)
 
+    def test_miai_bare_chi_and_pon_calls_shanten_and_yakuhai(self) -> None:
+        """Regression: Miai bare call strings ('チー 4p' / 'ポン 1p') must consume tiles & pick discard."""
+        hand = ["4m", "8m", "1p", "1p", "2p", "3p", "8p", "9p", "5s", "赤5s"]
+        melds = [["中", "中", "中"]]
+        chi_out = analyze_action_effect(
+            hand=hand,
+            num_melds=1,
+            trigger_label="上家打 4p",
+            action="チー 4p",
+            melds=melds,
+            dora_tiles=["3m"],
+            round_wind="東",
+            seat_wind="南",
+        )
+        self.assertIsNotNone(chi_out)
+        self.assertIn("1向聴", chi_out)
+        self.assertNotIn("役なし", chi_out)
+
+        pon_out = analyze_action_effect(
+            hand=hand,
+            num_melds=1,
+            trigger_label="下家打 1p",
+            action="ポン 1p",
+            melds=melds,
+            dora_tiles=["3m"],
+            round_wind="東",
+            seat_wind="南",
+        )
+        self.assertIsNotNone(pon_out)
+        self.assertIn("1向聴", pon_out)
+
+        # Tenpai chi with existing 中 meld must recognize yakuhai 中 (not 役なし)
+        tenpai_hand = ["1p", "1p", "2p", "3p", "8p", "9p", "5s", "赤5s", "5s", "8m"]
+        tenpai_chi = analyze_action_effect(
+            hand=tenpai_hand,
+            num_melds=1,
+            trigger_label="上家打 4p",
+            action="チー 4p",
+            melds=melds,
+            dora_tiles=["3m"],
+            round_wind="東",
+            seat_wind="南",
+        )
+        self.assertIsNotNone(tenpai_chi)
+        self.assertIn("聴牌", tenpai_chi)
+        self.assertIn("中", tenpai_chi)
+        self.assertNotIn("役なし", tenpai_chi)
+
 
 class TestRendererRegressions(unittest.TestCase):
     """Regressions for coach/renderer.py (645d555)."""
@@ -484,6 +532,94 @@ class TestRendererRegressions(unittest.TestCase):
             self.assertIn("HTTP 400", str(ctx.exception))
             self.assertEqual(len(called_urls_400), 1)
             mock_sleep.assert_not_called()
+
+    def test_miai_fact_panel_rendered_without_gemini_advice(self) -> None:
+        """When Gemini advices are omitted, dual-toggle HTML renders deterministic Miai fact panels."""
+        dummy_m = MistakeEntry(
+            entry_index=0,
+            kyoku_id="kyoku-1-0",
+            kyoku_label="東2局",
+            end_status="流局",
+            turn_label="11巡目",
+            turn_num=11,
+            remaining_tiles=20,
+            player_seat=0,
+            player_wind="北",
+            is_dealer=False,
+            scores=[21000, 23000, 33000, 22000],
+            player_rank=4,
+            score_diff_top=-12000,
+            score_diff_last=0,
+            dora_indicators=["9s"],
+            dora_tiles=["1s"],
+            riichi_players=["上家"],
+            hand=["3m", "4m", "5m", "6m", "7m", "1p", "2p", "4p", "5s", "7s", "8s", "8s", "中"],
+            melds=[],
+            trigger_label="自摸 8m",
+            player_action="打 1p",
+            ai_action="打 中",
+            ai_name="Miai C (東風)",
+            ev_label="pt",
+            player_ev=-0.6487,
+            ai_ev=0.0,
+            ev_loss=0.6487,
+            candidates=[
+                CandidateAction(action="打 中", ev=10.831, prob=100.0),
+                CandidateAction(action="打 1p", ev=-7.407, prob=0.0),
+            ],
+        )
+        miai_review = GameReview(
+            html_path=Path("dummy.html"),
+            ai_name="Miai C (東風)",
+            game_length="東風",
+            player_id=0,
+            player_name="test",
+            rating="64.8%",
+            rule="東風",
+            players=["p0", "p1", "p2", "p3"],
+            total_entries=88,
+            mistakes=[dummy_m],
+        )
+        miai_result = CoachingResult(
+            model="Miai 数値評価＋計算済みファクト",
+            overall_summary="",
+            focus_themes=[],
+            advices=[],
+        )
+        miai_extras = {
+            0: {
+                "mortal_agreed": True,
+                "mortal_qloss": 2.5,
+                "mortal_rec": "打 中",
+                "top_k": [
+                    {"action": "打 中", "prob": 1.0, "logit": 10.831},
+                    {"action": "打 1p", "prob": 0.0, "logit": -7.407},
+                ],
+                "tile_danger": {
+                    "中": [3.93, 0.18, 1.58],
+                    "1p": [0.41, 0.11, 11.2],
+                },
+                "danger_notes": {"1p": "上家11.2%", "中": "下家3.9% / 上家1.6%"},
+            }
+        }
+        card_html = _build_dual_toggle_summary_html(
+            mortal_review=miai_review,
+            mortal_top=[dummy_m],
+            miai_review=miai_review,
+            miai_top=[dummy_m],
+            miai_result=miai_result,
+            miai_extras=miai_extras,
+            miai_s_threshold=0.4,
+            miai_a_threshold=0.1,
+            mortal_s_threshold=3.0,
+            mortal_a_threshold=1.5,
+        )
+        self.assertIn("gc-fact-panel", card_html)
+        self.assertIn("向聴・受け入れ同一", card_html)
+        self.assertIn("11.2%", card_html)
+        self.assertIn("gcCopyFact", card_html)
+        self.assertIn("📋 局面をコピーして AGY に聞く", card_html)
+        self.assertEqual(_strip_existing_coach_blocks(card_html), "")
 
 
 if __name__ == "__main__":

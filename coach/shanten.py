@@ -636,9 +636,13 @@ def _extract_tiles(text: str) -> list[str]:
     return _TILE_TOKEN_RE.findall(text)
 
 
-def _remove_one_tile(tiles: list[str], target: str) -> list[str]:
+def _remove_one_tile(tiles: list[str], target: str, *, prefer_non_red: bool = False) -> list[str]:
     res = list(tiles)
-    if target in res:
+    if prefer_non_red and not target.startswith("赤"):
+        if target in res:
+            res.remove(target)
+            return res
+    elif target in res:
         res.remove(target)
         return res
     t_idx = tile_to_idx(target)
@@ -648,6 +652,39 @@ def _remove_one_tile(tiles: list[str], target: str) -> list[str]:
                 res.pop(i)
                 return res
     return res
+
+
+def _best_post_call_discard(
+    hand_before_discard: list[str],
+    counts_before_discard: list[int],
+    num_melds_after: int,
+    melds_after: list[list[str]],
+    pub34: list[int],
+    dora_tiles: list[str] | None,
+    round_wind: str | None,
+    seat_wind: str | None,
+) -> tuple[HandEval, str] | None:
+    """Pick the best single discard after a call (when the action string omits the discard)."""
+    best_key: tuple[int, int, int] | None = None
+    best_res: tuple[HandEval, str] | None = None
+    seen_idx: set[int] = set()
+    for t in hand_before_discard:
+        idx = tile_to_idx(t)
+        if idx is None or idx in seen_idx or counts_before_discard[idx] <= 0:
+            continue
+        seen_idx.add(idx)
+        c_after = list(counts_before_discard)
+        c_after[idx] -= 1
+        h_after = _remove_one_tile(hand_before_discard, t, prefer_non_red=True)
+        ev = evaluate_13_hand(c_after, num_melds=num_melds_after, public_counts34=pub34)
+        key = (ev.shanten, -ev.ukeire_count, -len(ev.ukeire_tiles))
+        if best_key is None or key < best_key:
+            best_key = key
+            note = _format_tenpai_yaku_note(
+                c_after, ev, h_after, melds_after, dora_tiles, round_wind, seat_wind, is_riichi=False
+            )
+            best_res = (ev, note)
+    return best_res
 
 
 def analyze_action_effect(
@@ -684,54 +721,119 @@ def analyze_action_effect(
     if "チー" in act:
         parts = act.split("チー", 1)
         consumed = _extract_tiles(parts[0])
-        discarded = _extract_tiles(parts[1]) if len(parts) > 1 else []
-        hand_after = list(hand)
-        for t in consumed:
-            idx = tile_to_idx(t)
-            if idx is not None and counts[idx] > 0:
-                counts[idx] -= 1
-            hand_after = _remove_one_tile(hand_after, t)
-        for t in discarded:
-            idx = tile_to_idx(t)
-            if idx is not None and counts[idx] > 0:
-                counts[idx] -= 1
-            hand_after = _remove_one_tile(hand_after, t)
-        new_meld = consumed + (trigger_tiles[:1] if trigger_tiles else [])
-        ev = evaluate_13_hand(counts, num_melds=num_melds + 1, public_counts34=pub34)
-        note = _format_tenpai_yaku_note(
-            counts, ev, hand_after, melds_list + [new_meld], dora_tiles, round_wind, seat_wind, is_riichi=False
-        )
-        return ev.format_ja() + note
-
-    if "ポン" in act:
-        parts = act.split("ポン", 1)
-        consumed = _extract_tiles(parts[0])
-        discarded = _extract_tiles(parts[1]) if len(parts) > 1 else []
-        hand_after = list(hand)
-        if not consumed and trigger_tiles:
-            idx = tile_to_idx(trigger_tiles[0])
-            if idx is not None:
-                counts[idx] = max(0, counts[idx] - 2)
-            hand_after = _remove_one_tile(hand_after, trigger_tiles[0])
-            hand_after = _remove_one_tile(hand_after, trigger_tiles[0])
-            new_meld = [trigger_tiles[0]] * 3
-        else:
+        if consumed:
+            discarded = _extract_tiles(parts[1]) if len(parts) > 1 else []
+            hand_after = list(hand)
             for t in consumed:
                 idx = tile_to_idx(t)
                 if idx is not None and counts[idx] > 0:
                     counts[idx] -= 1
                 hand_after = _remove_one_tile(hand_after, t)
+            for t in discarded:
+                idx = tile_to_idx(t)
+                if idx is not None and counts[idx] > 0:
+                    counts[idx] -= 1
+                hand_after = _remove_one_tile(hand_after, t)
             new_meld = consumed + (trigger_tiles[:1] if trigger_tiles else [])
-        for t in discarded:
-            idx = tile_to_idx(t)
-            if idx is not None and counts[idx] > 0:
-                counts[idx] -= 1
-            hand_after = _remove_one_tile(hand_after, t)
-        ev = evaluate_13_hand(counts, num_melds=num_melds + 1, public_counts34=pub34)
-        note = _format_tenpai_yaku_note(
-            counts, ev, hand_after, melds_list + [new_meld], dora_tiles, round_wind, seat_wind, is_riichi=False
-        )
-        return ev.format_ja() + note
+            if not discarded:
+                best = _best_post_call_discard(
+                    hand_after, counts, num_melds + 1, melds_list + [new_meld],
+                    pub34, dora_tiles, round_wind, seat_wind,
+                )
+                if best is not None:
+                    return best[0].format_ja() + best[1]
+            ev = evaluate_13_hand(counts, num_melds=num_melds + 1, public_counts34=pub34)
+            note = _format_tenpai_yaku_note(
+                counts, ev, hand_after, melds_list + [new_meld], dora_tiles, round_wind, seat_wind, is_riichi=False
+            )
+            return ev.format_ja() + note
+        # Miai-style bare call: "チー 4p" (consumed tiles & post-call discard omitted)
+        rhs_tiles = _extract_tiles(parts[1]) if len(parts) > 1 else []
+        call_tile = trigger_tiles[0] if trigger_tiles else (rhs_tiles[0] if rhs_tiles else "")
+        call_idx = tile_to_idx(call_tile)
+        if call_idx is not None and call_idx < 27:
+            pos = call_idx % 9
+            cand_pairs: list[tuple[int, int]] = []
+            if pos >= 2:
+                cand_pairs.append((call_idx - 2, call_idx - 1))
+            if 1 <= pos <= 7:
+                cand_pairs.append((call_idx - 1, call_idx + 1))
+            if pos <= 6:
+                cand_pairs.append((call_idx + 1, call_idx + 2))
+            best_overall: tuple[tuple[int, int, int], HandEval, str] | None = None
+            for a_idx, b_idx in cand_pairs:
+                if counts[a_idx] > 0 and counts[b_idx] > 0:
+                    c_try = list(counts)
+                    c_try[a_idx] -= 1
+                    c_try[b_idx] -= 1
+                    a_name, b_name = TILE_NAMES_34[a_idx], TILE_NAMES_34[b_idx]
+                    h_try = _remove_one_tile(
+                        _remove_one_tile(list(hand), a_name, prefer_non_red=True),
+                        b_name,
+                        prefer_non_red=True,
+                    )
+                    new_meld = [a_name, b_name, call_tile]
+                    best = _best_post_call_discard(
+                        h_try, c_try, num_melds + 1, melds_list + [new_meld],
+                        pub34, dora_tiles, round_wind, seat_wind,
+                    )
+                    if best is not None:
+                        ev, note = best
+                        key = (ev.shanten, -ev.ukeire_count, -len(ev.ukeire_tiles))
+                        if best_overall is None or key < best_overall[0]:
+                            best_overall = (key, ev, note)
+            if best_overall is not None:
+                return best_overall[1].format_ja() + best_overall[2]
+        return None
+
+    if "ポン" in act:
+        parts = act.split("ポン", 1)
+        consumed = _extract_tiles(parts[0])
+        hand_after = list(hand)
+        if consumed:
+            discarded = _extract_tiles(parts[1]) if len(parts) > 1 else []
+            for t in consumed:
+                idx = tile_to_idx(t)
+                if idx is not None and counts[idx] > 0:
+                    counts[idx] -= 1
+                hand_after = _remove_one_tile(hand_after, t)
+            for t in discarded:
+                idx = tile_to_idx(t)
+                if idx is not None and counts[idx] > 0:
+                    counts[idx] -= 1
+                hand_after = _remove_one_tile(hand_after, t)
+            new_meld = consumed + (trigger_tiles[:1] if trigger_tiles else [])
+            if not discarded:
+                best = _best_post_call_discard(
+                    hand_after, counts, num_melds + 1, melds_list + [new_meld],
+                    pub34, dora_tiles, round_wind, seat_wind,
+                )
+                if best is not None:
+                    return best[0].format_ja() + best[1]
+            ev = evaluate_13_hand(counts, num_melds=num_melds + 1, public_counts34=pub34)
+            note = _format_tenpai_yaku_note(
+                counts, ev, hand_after, melds_list + [new_meld], dora_tiles, round_wind, seat_wind, is_riichi=False
+            )
+            return ev.format_ja() + note
+        # Miai-style bare call: "ポン 1p" (consumed tiles & post-call discard omitted)
+        rhs_tiles = _extract_tiles(parts[1]) if len(parts) > 1 else []
+        call_tile = trigger_tiles[0] if trigger_tiles else (rhs_tiles[0] if rhs_tiles else "")
+        call_idx = tile_to_idx(call_tile)
+        if call_idx is not None and counts[call_idx] >= 2:
+            counts[call_idx] -= 2
+            hand_after = _remove_one_tile(
+                _remove_one_tile(hand_after, call_tile, prefer_non_red=True),
+                call_tile,
+                prefer_non_red=True,
+            )
+            new_meld = [call_tile] * 3
+            best = _best_post_call_discard(
+                hand_after, counts, num_melds + 1, melds_list + [new_meld],
+                pub34, dora_tiles, round_wind, seat_wind,
+            )
+            if best is not None:
+                return best[0].format_ja() + best[1]
+        return None
 
     if act.startswith("打") or "立直" in act:
         hand_14 = list(hand)
