@@ -4,12 +4,12 @@ set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
-# Pick Python 3.9+ (prefer active venv, local .venv, sibling ../.venv, then python3)
+# Pick Python 3.11+ (prefer active venv, local .venv, sibling ../.venv, then python3)
 PY_BIN=""
 for cand in "${VIRTUAL_ENV:-}/bin/python" "$REPO_ROOT/.venv/bin/python" "$(dirname "$REPO_ROOT")/.venv/bin/python" "python3"; do
   [ -z "$cand" ] && continue
   if command -v "$cand" >/dev/null 2>&1 || [ -x "$cand" ]; then
-    if "$cand" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" 2>/dev/null; then
+    if "$cand" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" 2>/dev/null; then
       PY_BIN="$cand"
       break
     fi
@@ -17,7 +17,7 @@ for cand in "${VIRTUAL_ENV:-}/bin/python" "$REPO_ROOT/.venv/bin/python" "$(dirna
 done
 
 if [ -z "$PY_BIN" ]; then
-  echo "[pre-push][ERROR] Python 3.9+ not found." >&2
+  echo "[pre-push][ERROR] Python 3.11+ not found." >&2
   exit 1
 fi
 

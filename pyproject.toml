@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tonpuu-ai-coach"
 version = "0.1.0"
-description = "Local East-only (Tonpuu) Riichi Mahjong AI review pipeline, cross-game portfolio analyzer, and Gemini coaching CLI."
+description = "Local East-only (Tonpuu) Riichi Mahjong AI review pipeline, deterministic Miai fact panels, point x AI trend dashboard, and optional Gemini coaching CLI."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

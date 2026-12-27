@@ -20,7 +20,7 @@
 3. **Miai 時系列トラッキング & 推移グラフ (`coach.miai_stats` / `tonpuu-miai-stats`)**
    - `miai_summary.jsonl` とキャッシュから、S級ミス数・S+A悪手率・AI一致率・1打平均 pt 損・両AI共通NG の時系列推移・前半 vs 後半比較・月別集計・3段 PNG グラフを出力します（`--backfill-last` / `--backfill-all` で過去対局の一括バックフィルにも対応）。
 4. **段位ポイント推移 × AI解析 インタラクティブダッシュボード (`coach.dashboard` / `tonpuu-dashboard`)**
-   - ローカル牌譜 (`inbox/*.json`) の実段位ポイント（`rate`）・着順と、`Miai`（S+A悪手率・1打平均pt損）・`Mortal`（一致率・対リーチ押し引きミス）を同じ時間軸で同期表示する単一 HTML ダッシュボード（Plotly.js）を生成します（標準ライブラリのみで動作、移動平均ウィンドウ切替・対局クリックで `*_mortal.html` へ直接遷移、`--png-out` で PNG 併出力にも対応）。
+   - ローカル牌譜 (`inbox/*.json`) の実段位ポイント（`rate`）・着順と、`Miai`（S+A悪手率・1打平均pt損）・`Mortal` / `akochan`（一致率・対リーチ押し引きミス）を同じ時間軸で同期表示する単一 HTML ダッシュボード（Plotly.js）を生成します（標準ライブラリのみで動作、移動平均ウィンドウ切替・対局クリックで HTML レポートへ直接遷移、`--png-out` で PNG 併出力にも対応）。
 5. **複数対局 横断分析 & Mortal/akochan 統計グラフ (`coach.profile` / `coach.stats`)**
    - `coach.profile`（`tonpuu-profile`）：Mortal × akochan の横断集計、巡目別・着順別・カテゴリ別の癖、成長トレンドを Markdown / HTML ダッシュボード / JSON で出力（`--llm` で Gemini 総合診断も追記可能）。
    - `coach.stats`（`tonpuu-stats`）：Rating 推移・悪手率推移・カテゴリ別弱点プロファイルを試合順または日付軸（`--by-date`）の PNG グラフで出力。
@@ -87,7 +87,7 @@ pip install -e ".[plot]"
 
 ### 2. 既存の `mjai-reviewer` HTML レポートにファクトパネル・解説を注入する（Docker 不要）
 
-すでに `mjai-reviewer` 出力の HTML レポートが手元にあれば、すぐに `coach.cli` を試せます。
+すでに `mjai-reviewer` 出力の HTML レポートが手元にあれば、すぐに `coach.cli` を試せます（候補評価バー・向聴/受け入れ計算・他家別放銃危険度・局面コピーボタン付きの決定論的ファクトパネルをフル活用するには、後述のローカル Miai (`mikiri-cli` + モデル) の配置を推奨します）。
 
 ```bash
 # デフォルト：決定論的 Miai ファクトパネル＋局面コピーボタンを HTML へ埋め込む（API 不要）
@@ -114,6 +114,9 @@ python3 -m coach.profile --player "YourPlayerName"
 # 直近 10 試合に絞って Gemini 総合診断も追記
 python3 -m coach.profile --player "YourPlayerName" --last 10 --llm
 
+# 段位ポイント推移 × AI解析 インタラクティブ HTML ダッシュボード生成
+python3 -m coach.dashboard --player "YourPlayerName" --open
+
 # Mortal / akochan 時系列の悪手率・弱点統計と PNG グラフ出力
 python3 -m coach.stats --by-date --open
 
@@ -139,15 +142,15 @@ docker build -t akochan-reviewer:local docker/akochan-reviewer
 ```bash
 # akochan モードで起動（pip install -e . 済みなら tonpuu-server も利用可能）
 tonpuu-server --engine akochan --player "YourPlayerName"
-# または
+# または（Gemini 文章解説も自動追記したい場合は --with-gemini を付与）
 python3 server.py --engine akochan --player "YourPlayerName"
 ```
 
 ブラウザ拡張やスクリプト等から `POST http://127.0.0.1:8765/review` へ天鳳/6 JSON を送信すると、`data/inbox/` に保存 → Docker で解析 →（`mikiri-cli` 配置時は Miai `--outcome` 自動集計）→ `data/reports/` に HTML レポート生成 → デュアルビュー＆ファクトパネル注入 → `point_ai_dashboard.html` 自動更新まで自動で走ります（クロスサイト悪用防止のため、ブラウザからの `Origin` は拡張機能・ローカルホスト・公式ドメインのみ許可し、`/fetch-url` は公式牌譜配信 HTTPS ホストのみ許可しています）。
 
-#### （オプション）Miai (`mikiri`) ネイティブ解析の有効化
+#### （推奨）Miai (`mikiri`) ネイティブ解析の有効化
 
-ネイティブビルドした `mikiri-cli` と Miai モデル（例：`riichi-4p-2612.safetensors`）を手元に配置すると、`coach.cli` / `coach.crosscheck` / `coach.miai_stats` / `server.py` で Miai 統合が自動的に有効になります。パスはデフォルト配置または `.env` で指定できます：
+ネイティブビルドした `mikiri-cli` と Miai モデル（例：`riichi-4p-2612.safetensors`）を手元に配置すると、`coach.cli` / `coach.crosscheck` / `coach.miai_stats` / `coach.dashboard` / `server.py` で Miai 統合（決定論的ファクトパネル・他家別放銃危険度・両AI共通NG判定）が自動的に有効になります。パスはデフォルト配置または `.env` で指定できます：
 
 ```bash
 # .env
