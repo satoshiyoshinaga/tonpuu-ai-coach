@@ -4,37 +4,60 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 
-> Local East-only (Tonpuu / 東風戦) Riichi Mahjong AI review pipeline powered by native East-only `Miai (mikiri)` (with optional `Mortal` dual-AI crosscheck, time-series dashboard, and Gemini LLM coaching).  
-> 東風戦にネイティブ対応した **`Miai (mikiri)` をメイン審判** とし、厳密な盤面・受け入れ・放銃危険度の決定論的ファクトパネル生成（任意で `Mortal` とのデュアル AI クロスチェックや `--with-gemini` 自然言語解説も併用可）・時系列推移グラフ＆インタラクティブダッシュボードまでをローカル一気通貫で行うツール群です。
+> **東風戦プレイヤーのための、ローカル完結型 AI 牌譜検討 & 成績トラッキングツール**  
+> 東風戦にネイティブ対応した麻雀 AI `Miai (mikiri)` をメイン審判に据え、「1戦の致命傷をペライチ HTML で数十秒で振り返る体験」から「数百戦単位での段位ポイント×悪手率の相関分析」までを手元の PC だけで回せます。  
+> ※すべて**対局終了後の牌譜を使った振り返り（復習・研究）専用**のツールです。
 
 ---
 
-## 主な機能
+## 誰のどんな悩みを解決するか
 
-1. **単発牌譜 デュアルビュー HTML & 決定論的ファクトパネル (`coach.cli` / `tonpuu-coach`)**
-   - `mjai-reviewer` が生成した HTML レポートと天鳳/6 JSON から、期待値ロス（S/A 級ミス）が大きい局面を自動抽出。
-   - **4人分の河・鳴き・場風/自風・表ドラ/赤ドラ・槓ドラ（未来リーク防止済み）・実残り受け入れ枚数・聴牌時の役判定** を厳密に計算し、デフォルトでは **API 呼び出しなし（無料・高速・ハルシネーションなし）で決定論的ファクトパネル＋局面コピーボタン** を HTML レポート内へ直接注入します（任意で `--with-gemini` を付けると Gemini による自然言語解説も追記可能）。
-   - `Miai C`（東風・`pt_loss` 基準 S≥0.40 / A≥0.15 pt）をメイン表示し、全37牌×他家3人の **放銃危険度（`tile_danger`）** を可視化します。Mortal を併用している場合は **タブトグルでのビュー切替** と **🔴両AI共通NG / 🟡両AI別案 / 🟢Miai実戦支持** バッジも自動付与されます。
-2. **（オプション）デュアル AI クロスチェック (`coach.crosscheck` / `tonpuu-crosscheck`)**
-   - Mortal を併用時、複数対局の Miai (`mikiri`) 評価と Mortal 評価を並列突合し、両 AI が一致して指摘した「真の悪手（両AI共通NG）」と AI 割れ局面（東風オーラス等）を Markdown / JSON でレポート出力します。
-3. **Miai 時系列トラッキング & 推移グラフ (`coach.miai_stats` / `tonpuu-miai-stats`)**
+雀魂（玉東・王東など）や天鳳で**東風戦をメインに打つ中〜上級者**が、日々の復習と長期の弱点改善を回すために作られています。
+
+- **東風戦の感覚に合った AI で、1戦の復習をサッと終えたい**  
+  定番の麻雀 AI 検討は半荘戦前提のものが多く、東風戦（特に東3〜東4局オーラスの速度・打点バランスやラス回避）をそのまま評価しづらい課題がありました。本ツールは `--east-only` にネイティブ対応した **`Miai (mikiri)`** が指摘した大きなミス（S/A級）だけを抽出し、「4人の河・実残り受け入れ枚数・役・他家別の放銃危険度」つきで1画面に一覧化します。
+- **「ペライチの HTML を上から眺めるだけ」の軽快な検討体験を活かしたい**  
+  UI の土台には、[Equim-chan/mjai-reviewer](https://github.com/Equim-chan/mjai-reviewer) が生み出した「1戦まるごと単一 HTML でざっとスクロールして俯瞰できる」優れたレポート体験を採用しています。1巡ずつ再生ボタンを押してめくる手間なく、冒頭のサマリカードで致命傷を把握し、気になった局だけアンカーで詳細へ飛べます。
+- **ハルシネーションなしで事実を確認し、気になる局面だけ AI に深掘り相談したい**  
+  デフォルトでは LLM を呼ばず、プログラムで厳密計算した受け入れ・役・放銃危険度のファクトパネルを即座に表示します。言語化してほしい局面があれば **「📋 局面をコピー」ボタン1つで盤面コンテキスト一式をコピー** して手元の AI（Claude / ChatGPT / Gemini 等）に投げられるほか、`--with-gemini` で HTML 内に自然言語解説を自動追記することもできます。
+- **段位ポイントの増減が「運（下振れ）」か「打牌の崩れ」かを知りたい**  
+  数百戦規模で「実段位 pt・平均順位」と「AI 一致率・悪手率・対リーチ押し引きミス」を同じ時間軸で重ね合わせ、不調期の原因を定量的に特定できます。
+- **回数制限・課金・外部アップロードなしで回したい**  
+  手元の天鳳/6 形式 JSON 牌譜をすべてローカル（Mac / Linux）で処理するため、過去数百戦の一括バックフィルも無料で実行できます。
+
+---
+
+## 画面イメージ（ダミーデータによる出力例）
+
+### 1. 単発牌譜の振り返り：デュアルビュー & 決定論的ファクトパネル（`tonpuu-coach`）
+
+`mjai-reviewer` の単一 HTML レポート冒頭に注入される振り返りカードです。左側に **4人の河・副露・リーチ・ドラを復元した卓上ビュー**、右側に **Miai の候補確率バー・向聴/実残り受け入れ計算・他家別放銃危険度テーブル・ワンクリック相談コピーボタン** が並びます（Mortal 併用時は上部のタブで瞬時にビュー切替＆`🔴両AI共通NG` を表示）：
+
+![Single-game deterministic Miai fact panel sample](./docs/images/fact_panel_sample.png)
+
+### 2. 長期の定点観測：段位ポイント推移 × AI解析トレンド（`tonpuu-dashboard`）
+
+手元の牌譜から実段位ポイント・平均順位と AI 指標（`Miai S+A悪手率`・`1打平均pt損`・任意の `Mortal 一致率` / `対リーチ押引ミス`）を同じ時間軸で同期表示します。インタラクティブ HTML 版（Plotly.js）では移動平均（10/20/30/50戦）の切り替えや、グラフ上の点をクリックして該当対局の HTML レポートへ直接ジャンプできます：
+
+![Rank point x AI trend dashboard sample](./docs/images/dashboard_sample.png)
+
+---
+
+## 主な機能・CLI 一覧
+
+1. **単発牌譜 ファクトパネル & デュアルビュー HTML 注入 (`coach.cli` / `tonpuu-coach`)**
+   - 4人分の河・鳴き・場風/自風・表ドラ/赤ドラ・槓ドラ（未来リーク防止済み）・実残り受け入れ枚数・聴牌時の役判定を厳密に計算し、`Miai C`（東風・`pt_loss` 基準 S≥0.40 / A≥0.15 pt）の候補評価と全37牌×他家3人の **放銃危険度（`tile_danger`）** を HTML レポート内へ直接注入します（任意で `--with-gemini` 自然言語解説も併用可）。
+2. **Miai 時系列トラッキング & 推移グラフ (`coach.miai_stats` / `tonpuu-miai-stats`)**
    - `miai_summary.jsonl` とキャッシュから、S級ミス数・S+A悪手率・AI一致率・1打平均 pt 損・両AI共通NG の時系列推移・前半 vs 後半比較・月別集計・3段 PNG グラフを出力します（`--backfill-last` / `--backfill-all` で過去対局の一括バックフィルにも対応）。
-4. **段位ポイント推移 × AI解析 インタラクティブダッシュボード (`coach.dashboard` / `tonpuu-dashboard`)**
-   - ローカル牌譜 (`inbox/*.json`) の実段位ポイント（`rate`）・着順と、`Miai`（S+A悪手率・1打平均pt損）および任意の `Mortal` 指標（一致率・対リーチ押し引きミス）を同じ時間軸で同期表示する単一 HTML ダッシュボード（Plotly.js）を生成します（標準ライブラリのみで動作、移動平均ウィンドウ切替・対局クリックで HTML レポートへ直接遷移、`--png-out` で PNG 併出力にも対応）。
-5. **複数対局 横断分析 & Mortal 統計グラフ (`coach.profile` / `coach.stats`)**
-   - `coach.profile`（`tonpuu-profile`）：複数対局の横断集計、巡目別・着順別・カテゴリ別の癖、成長トレンドを Markdown / HTML ダッシュボード / JSON で出力（`--llm` で Gemini 総合診断も追記可能）。
-   - `coach.stats`（`tonpuu-stats`）：Rating 推移・悪手率推移・カテゴリ別弱点プロファイルを試合順または日付軸（`--by-date`）の PNG グラフで出力。
-6. **ローカル自動レビュー受付サーバー (`server.py`) & ARM64/AMD64 対応 Docker**
-   - `127.0.0.1:8765` で天鳳/6 JSON 牌譜を受け取り、Docker 上の `mjai-reviewer`（`Mortal`、ウェイト未配置時は `akochan` フォールバックも可）→ Miai (`mikiri --outcome`) 自動集計 → デュアルビュー＆ファクトパネル注入 → `point_ai_dashboard.html` 自動更新までをバックグラウンドで自動実行します。
-   - Python コア機能は **標準ライブラリのみ** で動作します（PNG グラフ描画の `coach.stats` / `coach.miai_stats` のみ任意で `matplotlib` を使用）。
-
----
-
-## 出力サンプル
-
-`python3 -m coach.stats --by-date` で出力される Rating 推移・悪手率推移・カテゴリ別弱点プロファイルのサンプル（ダミーデータによる描画例）：
-
-![Stats trend sample](./docs/images/stats_trend.png)
+3. **段位ポイント推移 × AI解析 インタラクティブダッシュボード (`coach.dashboard` / `tonpuu-dashboard`)**
+   - 実段位ポイント（`rate`）・着順と AI 解析指標を同期表示する単一 HTML ダッシュボード（Plotly.js）および 4段 PNG（`--png-out`）を生成します。
+4. **複数対局 横断プロファイル (`coach.profile` / `tonpuu-profile`)**
+   - 複数対局の横断集計、巡目別・着順別・カテゴリ別の癖、成長トレンドを Markdown / HTML ダッシュボード / JSON で出力します（`--llm` で Gemini 総合診断も追記可）。
+5. **（オプション）Mortal デュアル AI クロスチェック & 統計 (`tonpuu-crosscheck` / `tonpuu-stats`)**
+   - Mortal を第2審判として併用時、複数対局で独立した2つの AI が同時に指摘した「言い訳できない悪手（🔴両AI共通NG）」と東風オーラス等の AI 割れ局面を分離集計します。
+6. **ローカル自動レビュー受付サーバー (`server.py` / `tonpuu-server`)**
+   - `127.0.0.1:8765` で天鳳/6 JSON 牌譜を受け取り、ベース HTML 生成 → Miai (`mikiri --outcome`) 自動集計 → ファクトパネル注入 → `point_ai_dashboard.html` 自動更新までをバックグラウンドで一括実行します。
+   - Python コア機能は **標準ライブラリのみ** で動作します（PNG グラフ出力時のみ任意で `matplotlib` を使用）。
 
 ---
 
@@ -42,14 +65,14 @@
 
 ```text
 tonpuu-ai-coach/
-├── coach/                     # 解析・盤面復元・Miai統合・Geminiコーチ・横断分析・統計グラフ
-│   ├── cli.py                 # 単発 HTML レポート → Miai+Mortal デュアルビュー & ファクトパネル注入（任意で --with-gemini）
+├── coach/                     # 解析・盤面復元・Miai統合・ダッシュボード・横断分析・Gemini連携
+│   ├── cli.py                 # 単発 HTML レポート → Miai ファクトパネル & デュアルビュー注入（任意で --with-gemini）
 │   ├── mikiri_runner.py       # Tenhou/6 -> MJAI 変換・mikiri-cli 実行・EV損/放銃危険度抽出
-│   ├── crosscheck.py          # Mortal × Miai 複数対局横断クロスチェック CLI
 │   ├── miai_stats.py          # Miai 時系列トラッキング・バックフィル・3段 PNG グラフ出力
 │   ├── dashboard.py           # 段位ポイント推移 × AI解析 インタラクティブ HTML ダッシュボード CLI
+│   ├── crosscheck.py          # （オプション）Miai × Mortal 複数対局横断クロスチェック CLI
 │   ├── profile.py             # 複数対局 横断分析＆HTML ダッシュボード出力
-│   ├── stats.py               # Mortal 時系列悪手率・弱点分析・PNG グラフ出力
+│   ├── stats.py               # （オプション）Mortal 時系列悪手率・弱点分析・PNG グラフ出力
 │   ├── board_snapshot.py      # 天鳳 JSON からの厳密な盤面スナップショット復元
 │   ├── shanten.py             # 向聴数・実残り受け入れ・役判定
 │   ├── gemini_coach.py        # Gemini API プロンプト生成＆呼び出し
@@ -57,11 +80,12 @@ tonpuu-ai-coach/
 │   └── parser.py / renderer.py / table_renderer.py / portfolio.py / portfolio_html.py
 ├── server.py                  # 互換エントリポイント（`tonpuu-server` / `python3 server.py`）
 ├── docker/
-│   ├── mortal-reviewer/       # Mortal v4 + mjai-reviewer Dockerfile (ビルド時取得)
-│   └── akochan-reviewer/      # mjai-reviewer ベースビルド & ウェイト不要フォールバック用 Dockerfile
+│   ├── akochan-reviewer/      # mjai-reviewer 単一 HTML レポート生成用ベース Dockerfile
+│   └── mortal-reviewer/       # （オプション）第2審判 Mortal v4 + mjai-reviewer Dockerfile
+├── docs/images/               # README 用サンプル出力画像（ダミーデータ生成）
 ├── tests/                     # ユニットテスト & 回帰テストスイート
 ├── data/                      # ローカル作業領域（Git 管理外: inbox/, reports/）
-└── models/                    # 任意の Mortal / GRP / Miai モデル配置先（Git 管理外）
+└── models/                    # Miai / 任意の Mortal モデル配置先（Git 管理外）
 ```
 
 ---
@@ -74,23 +98,23 @@ tonpuu-ai-coach/
 git clone https://github.com/satoshiyoshinaga/tonpuu-ai-coach.git
 cd tonpuu-ai-coach
 
-# 環境変数テンプレートをコピー（Gemini コーチを使う場合は GEMINI_API_KEY を設定）
+# 環境変数テンプレートをコピー（Gemini 解説も使う場合は GEMINI_API_KEY を設定）
 cp .env.example .env
 
-# 任意：CLI コマンド登録やグラフ描画（matplotlib）を使う場合
+# 任意：CLI コマンド登録や PNG グラフ描画（matplotlib）を使う場合
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[plot]"
 ```
 
-`pip install -e .` を行うと、`python3 -m coach.*` に加えて `tonpuu-coach` / `tonpuu-crosscheck` / `tonpuu-miai-stats` / `tonpuu-dashboard` / `tonpuu-profile` / `tonpuu-stats` / `tonpuu-server` コマンドが利用できます。
+`pip install -e .` を行うと、`python3 -m coach.*` に加えて `tonpuu-coach` / `tonpuu-miai-stats` / `tonpuu-dashboard` / `tonpuu-profile` / `tonpuu-crosscheck` / `tonpuu-stats` / `tonpuu-server` コマンドが利用できます。
 
-### 2. 既存の `mjai-reviewer` HTML レポートにファクトパネル・解説を注入する（Docker 不要）
+### 2. 既存の `mjai-reviewer` HTML レポートにファクトパネルを注入する（Docker 不要）
 
-すでに `mjai-reviewer` 出力の HTML レポートが手元にあれば、すぐに `coach.cli` を試せます（東風戦の決定論的ファクトパネル・他家別放銃危険度・局面コピーボタンを使うため、ローカルへの Miai (`mikiri-cli` + モデル) の配置が前提となります）。
+すでに `mjai-reviewer` 出力の HTML レポートと対応する天鳳/6 JSON が手元にあれば、ローカルに Miai (`mikiri-cli` + モデル) を配置してすぐに `coach.cli` を試せます。
 
 ```bash
-# デフォルト：決定論的 Miai ファクトパネル＋局面コピーボタンを HTML へ埋め込む（API 不要）
+# デフォルト：決定論的 Miai ファクトパネル＋局面コピーボタンを HTML へ埋め込む（API 不要・無料）
 python3 -m coach.cli data/reports/example_game.html
 
 # 任意：Gemini API による自然言語解説も追記する場合
@@ -98,17 +122,14 @@ python3 -m coach.cli data/reports/example_game.html --with-gemini
 
 # プロンプト内容だけ確認（API 呼び出しなし）
 python3 -m coach.cli data/reports/example_game.html --with-gemini --dry-run
-
-# Miai 統合をオフにして単一ビューで実行する場合
-python3 -m coach.cli data/reports/example_game.html --no-miai
 ```
 
-### 3. 複数対局の横断分析・クロスチェック・時系列グラフ
+### 3. 複数対局の時系列トラッキング・ダッシュボード・横断分析
 
 天鳳/6 JSON を `data/inbox/`、対応する HTML レポートを `data/reports/` に配置した状態で実行します（`.env` に `TARGET_PLAYER_NAME` を設定しておくと `--player` を省略できます）。
 
 ```bash
-# Miai 時系列トラッキング & 3段 PNG グラフ出力
+# Miai 時系列トラッキング & 3段 PNG グラフ出力（過去対局のバックフィルにも対応）
 python3 -m coach.miai_stats --player "YourPlayerName" --backfill-last 20 --by-date --open
 
 # 段位ポイント推移 × AI解析 インタラクティブ HTML ダッシュボード生成
@@ -137,14 +158,14 @@ MIAI_BOT=C
 
 #### 2. ベース Docker イメージのビルドと受付サーバーの起動
 
-HTML レポートの土台を生成する `mjai-reviewer` ベースイメージをビルドして受付サーバーを起動します（外部モデルウェイト不要でそのまま動作し、Miai の決定論的ファクトパネルがメイン表示されます）：
+単一ページ HTML レポートの土台を生成する `mjai-reviewer` ベースイメージをビルドして受付サーバーを起動します（外部モデルウェイト不要でそのまま動作し、Miai の決定論的ファクトパネルがメイン表示されます）：
 
 ```bash
 docker build -t akochan-reviewer:local docker/akochan-reviewer
 tonpuu-server --player "YourPlayerName"
 ```
 
-ブラウザ拡張やスクリプト等から `POST http://127.0.0.1:8765/review` へ天鳳/6 JSON を送信すると、`data/inbox/` に保存 → HTML レポート土台生成 → Miai (`--outcome`) 解析＆ファクトパネル注入（任意で `--with-gemini` 解説追記）→ `point_ai_dashboard.html` 自動更新まで自動で走ります（クロスサイト悪用防止のため、ブラウザからの `Origin` は拡張機能・ローカルホスト・公式ドメインのみ許可し、`/fetch-url` は公式牌譜配信 HTTPS ホストのみ許可しています）。
+手元のスクリプト等から `POST http://127.0.0.1:8765/review` へ天鳳/6 JSON を送信すると、`data/inbox/` に保存 → HTML レポート土台生成 → Miai (`--outcome`) 解析＆ファクトパネル注入（任意で `--with-gemini` 解説追記）→ `point_ai_dashboard.html` 自動更新まで自動で走ります（クロスサイト悪用防止のため、ブラウザからの `Origin` は拡張機能・ローカルホスト・公式ドメインのみ許可し、`/fetch-url` は公式牌譜配信 HTTPS ホストのみ許可しています）。
 
 #### 3. （オプション）Mortal v4 の併用（第2審判・クロスチェック用）
 
@@ -174,11 +195,11 @@ python3 -m unittest discover -s tests -v
 
 ---
 
-## ライセンスと外部コンポーネントについて
+## 謝辞・ライセンス（Acknowledgments & License）
 
 - 本リポジトリのソースコードは **MIT License** です（[LICENSE](./LICENSE)）。
-- 本ツールと連携して利用する外部オープンソースソフトウェアおよび学習済みモデルは各プロジェクトのライセンスに従います（本リポジトリにはコード本体・学習済みウェイトを同梱していません）：
-  - [Equim-chan/mjai-reviewer](https://github.com/Equim-chan/mjai-reviewer)
-  - [critter-mj/akochan](https://github.com/critter-mj/akochan)
-  - [Equim-chan/Mortal](https://github.com/Equim-chan/Mortal) (AGPL-3.0)
-  - Miai / `mikiri`（ローカルビルドした `mikiri-cli` と対応モデルを外部ツールとして呼び出し）
+- **Respect & Credits**:
+  - **[Equim-chan/mjai-reviewer](https://github.com/Equim-chan/mjai-reviewer)** — 「1戦まるごと1枚の単一 HTML で軽快に俯瞰できる」素晴らしい牌譜検討ビューア体験を土台として活用させていただいています。
+  - **Miai / `mikiri` (`nanomena/mikiri`)** — 東風戦（`--east-only`）にネイティブ対応した高速な C++ 推論エンジン・モデルを、メイン審判として外部 CLI 連携で利用しています。
+  - **[Equim-chan/Mortal](https://github.com/Equim-chan/Mortal)** (AGPL-3.0) / **[critter-mj/akochan](https://github.com/critter-mj/akochan)** — 任意の第2審判およびベース HTML 生成エンジンとして連携しています。
+- 本ツールと連携する外部オープンソースソフトウェアおよび学習済みモデルは各プロジェクトのライセンスに従います（本リポジトリには外部プロジェクトのコード本体・学習済みウェイトを同梱していません）。
