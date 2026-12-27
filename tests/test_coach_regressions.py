@@ -715,6 +715,42 @@ class TestDashboardRegressions(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(out_html.is_file())
 
+    def test_server_update_point_ai_dashboard_atomic_write(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from coach import server as srv
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inbox = root / "inbox"
+            reports = root / "reports"
+            inbox.mkdir()
+            reports.mkdir()
+
+            g = {
+                "ref": "261227-game-0001",
+                "title": ["玉の間東喰赤", "2026/12/27 18:00:00"],
+                "name": ["Hero", "Opp1", "Opp2", "Opp3"],
+                "dan": ["雀聖★3", "雀聖★1", "雀豪★3", "雀聖★2"],
+                "rate": [2103, 1500, 1800, 3000],
+                "sc": [33000, 23.0, 27000, 7.0, 22000, -8.0, 18000, -22.0],
+            }
+            (inbox / f"{g['ref']}.json").write_text(json.dumps(g, ensure_ascii=False), encoding="utf-8")
+
+            with mock.patch.object(srv, "INBOX_DIR", inbox), \
+                 mock.patch.object(srv, "REPORTS_DIR", reports), \
+                 mock.patch.dict(srv.CONFIG, {"player_name": "Hero"}, clear=False):
+                out = srv.update_point_ai_dashboard()
+                self.assertIsNotNone(out)
+                assert out is not None
+                self.assertEqual(out, reports / "point_ai_dashboard.html")
+                self.assertTrue(out.is_file())
+                self.assertFalse((reports / "point_ai_dashboard.html.tmp").exists())
+                self.assertIn("2,103 pt", out.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

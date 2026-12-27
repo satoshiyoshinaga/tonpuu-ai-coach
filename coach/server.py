@@ -114,6 +114,7 @@ def refresh_runtime_config(
         "coach_min_loss": float(os.environ.get("COACH_MIN_LOSS", "1.5")),
         "coach_max_mistakes": int(os.environ.get("COACH_MAX_MISTAKES", "8")),
         "enable_miai": os.environ.get("ENABLE_MIAI", "1") != "0",
+        "auto_dashboard": os.environ.get("ENABLE_AUTO_DASHBOARD", "1") != "0",
         "miai_bot": os.environ.get("MIAI_BOT", "C"),
         "miai_s_threshold": float(os.environ.get("MIAI_S_THRESHOLD", "0.40")),
         "miai_a_threshold": float(os.environ.get("MIAI_A_THRESHOLD", "0.15")),
@@ -593,6 +594,31 @@ def has_gemini_coach(html_path: Path) -> bool:
     return "<!-- GEMINI_COACH_SUMMARY_START -->" in text or "<!-- GEMINI_COACH_ENTRY_START -->" in text
 
 
+def update_point_ai_dashboard() -> Path | None:
+    """Refresh reports/point_ai_dashboard.html atomically after review completion."""
+    try:
+        from coach.dashboard import build_dashboard_html, load_dashboard_rows
+
+        player, rows = load_dashboard_rows(
+            inbox_dir=INBOX_DIR,
+            reports_dir=REPORTS_DIR,
+            player_name=CONFIG.get("player_name", ""),
+        )
+        if not rows:
+            return None
+        out_path = REPORTS_DIR / "point_ai_dashboard.html"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        html_doc = build_dashboard_html(player, rows)
+        tmp_path = out_path.with_suffix(".html.tmp")
+        tmp_path.write_text(html_doc, encoding="utf-8")
+        os.replace(tmp_path, out_path)
+        print(f"[worker] updated dashboard ({len(rows)} games) -> {out_path.name}", flush=True)
+        return out_path
+    except Exception as exc:
+        print(f"[worker] dashboard update skipped/failed: {exc}", flush=True)
+        return None
+
+
 def worker_loop() -> None:
     INBOX_DIR.mkdir(parents=True, exist_ok=True)
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -789,6 +815,9 @@ def worker_loop() -> None:
                     )
                 except Exception as coach_exc:
                     print(f"[worker] coach skipped/failed for {ref}: {coach_exc}", flush=True)
+
+            if CONFIG["auto_dashboard"] and (not is_batch or JOB_QUEUE.empty()):
+                update_point_ai_dashboard()
 
             if not is_batch:
                 notify_macos(f"{engine}解析完了", f"Rating: {rating_str} ({elapsed:.0f}秒) - {ref}")

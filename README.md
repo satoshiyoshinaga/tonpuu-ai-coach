@@ -25,7 +25,7 @@
    - `coach.profile`（`tonpuu-profile`）：Mortal × akochan の横断集計、巡目別・着順別・カテゴリ別の癖、成長トレンドを Markdown / HTML ダッシュボード / JSON で出力（`--llm` で Gemini 総合診断も追記可能）。
    - `coach.stats`（`tonpuu-stats`）：Rating 推移・悪手率推移・カテゴリ別弱点プロファイルを試合順または日付軸（`--by-date`）の PNG グラフで出力。
 6. **ローカル自動レビュー受付サーバー (`server.py`) & ARM64/AMD64 対応 Docker**
-   - `127.0.0.1:8765` で天鳳/6 JSON 牌譜を受け取り、Docker 上の `mjai-reviewer`（`akochan` または `Mortal`）→ Miai (`mikiri --outcome`) 自動集計 → Gemini コーチ注入までをバックグラウンドで自動実行します。
+   - `127.0.0.1:8765` で天鳳/6 JSON 牌譜を受け取り、Docker 上の `mjai-reviewer`（`akochan` または `Mortal`）→ Miai (`mikiri --outcome`) 自動集計 → Gemini コーチ注入 → `point_ai_dashboard.html` 自動更新までをバックグラウンドで自動実行します。
    - Python コア機能は **標準ライブラリのみ** で動作します（PNG グラフ描画の `coach.stats` / `coach.miai_stats` のみ任意で `matplotlib` を使用）。
 
 ---
