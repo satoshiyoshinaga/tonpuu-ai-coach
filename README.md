@@ -5,15 +5,15 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 
 > Local East-only (Tonpuu / 東風戦) Riichi Mahjong AI review pipeline, dual-AI crosscheck (`Miai / mikiri` × `Mortal` / `akochan`), time-series tracking, and Gemini LLM coaching toolkit.  
-> 東風戦の天鳳/6 JSON 牌譜をローカルで自動 AI 解析（`Miai (mikiri)` / `Mortal` / `akochan`）し、厳密な盤面復元＋Gemini による打牌解説・デュアル AI クロスチェック・時系列推移グラフまでを一気通貫で行うツール群です。
+> 東風戦の天鳳/6 JSON 牌譜をローカルで自動 AI 解析（`Miai (mikiri)` / `Mortal` / `akochan`）し、厳密な盤面・受け入れ・放銃危険度の決定論的ファクトパネル生成（任意で `--with-gemini` 解説併用）・デュアル AI クロスチェック・時系列推移グラフ＆インタラクティブダッシュボードまでを一気通貫で行うツール群です。
 
 ---
 
 ## 主な機能
 
-1. **単発牌譜 Gemini コーチ & デュアルビュー HTML (`coach.cli` / `tonpuu-coach`)**
+1. **単発牌譜 デュアルビュー HTML & 決定論的ファクトパネル (`coach.cli` / `tonpuu-coach`)**
    - `mjai-reviewer` が生成した HTML レポートと天鳳/6 JSON から、期待値ロス（S/A 級ミス）が大きい局面を自動抽出。
-   - **4人分の河・鳴き・場風/自風・表ドラ/赤ドラ・槓ドラ（未来リーク防止済み）・実残り受け入れ枚数・聴牌時の役判定** を正確に復元して Gemini API へ渡し、HTML レポート内へ図付き解説を直接注入します。
+   - **4人分の河・鳴き・場風/自風・表ドラ/赤ドラ・槓ドラ（未来リーク防止済み）・実残り受け入れ枚数・聴牌時の役判定** を厳密に計算し、デフォルトでは **API 呼び出しなし（無料・高速・ハルシネーションなし）で決定論的ファクトパネル＋局面コピーボタン** を HTML レポート内へ直接注入します（任意で `--with-gemini` を付けると Gemini による自然言語解説も追記可能）。
    - ローカルに `mikiri-cli` と Miai モデルがある場合は **Miai C（東風・`pt_loss` 基準 S≥0.40 / A≥0.15 pt）をメイン表示しつつタブトグルで Mortal ビューへ瞬時切替** でき、全37牌×他家3人の **放銃危険度（`tile_danger`）** と **🔴両AI共通NG / 🟡両AI別案 / 🟢Miai実戦支持** バッジを自動付与します（`mikiri-cli` 未配置時は従来の単一ビューへ安全フォールバック）。
 2. **デュアル AI クロスチェック (`coach.crosscheck` / `tonpuu-crosscheck`)**
    - 複数対局の Mortal 評価と Miai (`mikiri`) 評価を並列突合し、両 AI が一致して指摘した「真の悪手（両AI共通NG）」と AI 割れ局面を Markdown / JSON でレポート出力します。
@@ -25,7 +25,7 @@
    - `coach.profile`（`tonpuu-profile`）：Mortal × akochan の横断集計、巡目別・着順別・カテゴリ別の癖、成長トレンドを Markdown / HTML ダッシュボード / JSON で出力（`--llm` で Gemini 総合診断も追記可能）。
    - `coach.stats`（`tonpuu-stats`）：Rating 推移・悪手率推移・カテゴリ別弱点プロファイルを試合順または日付軸（`--by-date`）の PNG グラフで出力。
 6. **ローカル自動レビュー受付サーバー (`server.py`) & ARM64/AMD64 対応 Docker**
-   - `127.0.0.1:8765` で天鳳/6 JSON 牌譜を受け取り、Docker 上の `mjai-reviewer`（`akochan` または `Mortal`）→ Miai (`mikiri --outcome`) 自動集計 → Gemini コーチ注入 → `point_ai_dashboard.html` 自動更新までをバックグラウンドで自動実行します。
+   - `127.0.0.1:8765` で天鳳/6 JSON 牌譜を受け取り、Docker 上の `mjai-reviewer`（`akochan` または `Mortal`）→ Miai (`mikiri --outcome`) 自動集計 → デュアルビュー＆ファクトパネル注入 → `point_ai_dashboard.html` 自動更新までをバックグラウンドで自動実行します。
    - Python コア機能は **標準ライブラリのみ** で動作します（PNG グラフ描画の `coach.stats` / `coach.miai_stats` のみ任意で `matplotlib` を使用）。
 
 ---
@@ -43,7 +43,7 @@
 ```text
 tonpuu-ai-coach/
 ├── coach/                     # 解析・盤面復元・Miai統合・Geminiコーチ・横断分析・統計グラフ
-│   ├── cli.py                 # 単発 HTML レポート → Miai+Mortal デュアルビュー & Gemini 解説注入
+│   ├── cli.py                 # 単発 HTML レポート → Miai+Mortal デュアルビュー & ファクトパネル注入（任意で --with-gemini）
 │   ├── mikiri_runner.py       # Tenhou/6 -> MJAI 変換・mikiri-cli 実行・EV損/放銃危険度抽出
 │   ├── crosscheck.py          # Mortal × Miai 複数対局横断クロスチェック CLI
 │   ├── miai_stats.py          # Miai 時系列トラッキング・バックフィル・3段 PNG グラフ出力
@@ -85,16 +85,19 @@ pip install -e ".[plot]"
 
 `pip install -e .` を行うと、`python3 -m coach.*` に加えて `tonpuu-coach` / `tonpuu-crosscheck` / `tonpuu-miai-stats` / `tonpuu-dashboard` / `tonpuu-profile` / `tonpuu-stats` / `tonpuu-server` コマンドが利用できます。
 
-### 2. 既存の `mjai-reviewer` HTML レポートを Gemini で解説する（Docker 不要）
+### 2. 既存の `mjai-reviewer` HTML レポートにファクトパネル・解説を注入する（Docker 不要）
 
 すでに `mjai-reviewer` 出力の HTML レポートが手元にあれば、すぐに `coach.cli` を試せます。
 
 ```bash
-# プロンプト内容だけ確認（API 呼び出しなし）
-python3 -m coach.cli data/reports/example_game.html --dry-run
-
-# Gemini 解説を生成して HTML レポートに埋め込む（mikiri 配置済みなら Miai プライマリ＋Mortal トグル）
+# デフォルト：決定論的 Miai ファクトパネル＋局面コピーボタンを HTML へ埋め込む（API 不要）
 python3 -m coach.cli data/reports/example_game.html
+
+# 任意：Gemini API による自然言語解説も追記する場合
+python3 -m coach.cli data/reports/example_game.html --with-gemini
+
+# プロンプト内容だけ確認（API 呼び出しなし）
+python3 -m coach.cli data/reports/example_game.html --with-gemini --dry-run
 
 # Miai 統合をオフにして単一ビューで実行する場合
 python3 -m coach.cli data/reports/example_game.html --no-miai
@@ -140,7 +143,7 @@ tonpuu-server --engine akochan --player "YourPlayerName"
 python3 server.py --engine akochan --player "YourPlayerName"
 ```
 
-ブラウザ拡張やスクリプト等から `POST http://127.0.0.1:8765/review` へ天鳳/6 JSON を送信すると、`data/inbox/` に保存 → Docker で解析 →（`mikiri-cli` 配置時は Miai `--outcome` 自動集計）→ `data/reports/` に HTML レポート生成 → Gemini コーチ解説注入まで自動で走ります（クロスサイト悪用防止のため、ブラウザからの `Origin` は拡張機能・ローカルホスト・公式ドメインのみ許可し、`/fetch-url` は公式牌譜配信 HTTPS ホストのみ許可しています）。
+ブラウザ拡張やスクリプト等から `POST http://127.0.0.1:8765/review` へ天鳳/6 JSON を送信すると、`data/inbox/` に保存 → Docker で解析 →（`mikiri-cli` 配置時は Miai `--outcome` 自動集計）→ `data/reports/` に HTML レポート生成 → デュアルビュー＆ファクトパネル注入 → `point_ai_dashboard.html` 自動更新まで自動で走ります（クロスサイト悪用防止のため、ブラウザからの `Origin` は拡張機能・ローカルホスト・公式ドメインのみ許可し、`/fetch-url` は公式牌譜配信 HTTPS ホストのみ許可しています）。
 
 #### （オプション）Miai (`mikiri`) ネイティブ解析の有効化
 
