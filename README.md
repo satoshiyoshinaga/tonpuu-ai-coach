@@ -94,6 +94,8 @@ tonpuu-ai-coach/
 
 ### 1. セットアップ
 
+> **前提**: **Python 3.11 以上**が必要です。macOS 標準の `/usr/bin/python3`（3.9 系）では `pip install -e` が失敗するため、Homebrew 等でインストールした Python 3.11+（例: `python3.11` / `python3.12` / `python3.14`）を使用してください。
+
 ```bash
 git clone https://github.com/satoshiyoshinaga/tonpuu-ai-coach.git
 cd tonpuu-ai-coach
@@ -102,6 +104,7 @@ cd tonpuu-ai-coach
 cp .env.example .env
 
 # 任意：CLI コマンド登録や PNG グラフ描画（matplotlib）を使う場合
+# （python3 が 3.11 未満の場合は python3.12 等に読み替えてください）
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[plot]"
@@ -126,7 +129,7 @@ python3 -m coach.cli data/reports/example_game.html --with-gemini --dry-run
 
 ### 3. 複数対局の時系列トラッキング・ダッシュボード・横断分析
 
-天鳳/6 JSON を `data/inbox/`、対応する HTML レポートを `data/reports/` に配置した状態で実行します（`.env` に `TARGET_PLAYER_NAME` を設定しておくと `--player` を省略できます）。
+天鳳/6 JSON を `data/inbox/`（手動配置する場合はファイル名 `<ref>.json` を JSON 内の `"ref"` 値と一致させてください）、対応する HTML レポートを `data/reports/` に配置した状態で実行します（`.env` に `TARGET_PLAYER_NAME` を設定しておくと `--player` を省略できます）。
 
 ```bash
 # Miai 時系列トラッキング & 3段 PNG グラフ出力（過去対局のバックフィルにも対応）
@@ -145,9 +148,22 @@ python3 -m coach.stats --by-date --open
 
 ### 4. ローカル自動レビュー環境（Miai + Docker `mjai-reviewer` + `server.py`）
 
-#### 1. Miai (`mikiri`) ネイティブ解析の配置（必須・メイン審判）
+> **前提**: `mikiri` ビルド用に **CMake 3.16 以上・C++17 コンパイラ**、ベース HTML レポート生成用に **Docker（Docker Desktop / OrbStack 等）** が起動していること。
 
-東風戦のメイン審判となる `mikiri-cli`（ネイティブビルド）と Miai モデル（例：`riichi-4p-2612.safetensors`）を手元に配置し、デフォルトパスまたは `.env` で指定します：
+#### 1. Miai (`mikiri`) ネイティブ解析のビルドと配置（必須・メイン審判）
+
+東風戦のメイン審判となる [nanomena/mikiri](https://github.com/nanomena/mikiri) をリポジトリ直下に clone してネイティブビルドし、Miai の4人打ちモデル（例：`riichi-4p-2612.safetensors`）を `./models/` へ配置します：
+
+```bash
+# mikiri-cli をネイティブビルド（build/native/ 配下に mikiri-cli と mikiri.json が生成されます）
+git clone https://github.com/nanomena/mikiri.git mikiri
+cmake -S mikiri -B mikiri/build/native -DCMAKE_BUILD_TYPE=Release -DMIKIRI_ENABLE_NATIVE_ARCH=ON
+cmake --build mikiri/build/native
+```
+
+> **注意**: `mikiri-cli` は起動時に**バイナリと同じディレクトリにある `mikiri.json`** を読み込みます。ビルド済みバイナリを別ディレクトリへコピーして使う場合は、`mikiri.json` も必ず同じディレクトリに配置してください。
+
+デフォルトパスと異なる場所へ配置する場合は `.env` で指定します：
 
 ```bash
 # .env
@@ -165,7 +181,15 @@ docker build -t akochan-reviewer:local docker/akochan-reviewer
 tonpuu-server --player "YourPlayerName"
 ```
 
-手元のスクリプト等から `POST http://127.0.0.1:8765/review` へ天鳳/6 JSON を送信すると、`data/inbox/` に保存 → HTML レポート土台生成 → Miai (`--outcome`) 解析＆ファクトパネル注入（任意で `--with-gemini` 解説追記）→ `point_ai_dashboard.html` 自動更新まで自動で走ります（クロスサイト悪用防止のため、ブラウザからの `Origin` は拡張機能・ローカルホスト・公式ドメインのみ許可し、`/fetch-url` は公式牌譜配信 HTTPS ホストのみ許可しています）。
+別ターミナルや手元のスクリプトから `POST http://127.0.0.1:8765/review` へ天鳳/6 JSON を送信すると、`data/inbox/` に保存 → HTML レポート土台生成 → Miai (`--outcome`) 解析＆ファクトパネル注入（任意で `--with-gemini` 解説追記）→ `point_ai_dashboard.html` 自動更新まで自動で走ります：
+
+```bash
+curl -X POST http://127.0.0.1:8765/review \
+  -H "Content-Type: application/json" \
+  --data-binary @path/to/your_game.json
+```
+
+（クロスサイト悪用防止のため、ブラウザからの `Origin` は拡張機能・ローカルホスト・公式ドメインのみ許可し、`/fetch-url` は公式牌譜配信 HTTPS ホストのみ許可しています。）
 
 #### 3. （オプション）Mortal v4 の併用（第2審判・クロスチェック用）
 
@@ -210,6 +234,6 @@ python3 -m unittest discover -s tests -v
 - 本リポジトリのソースコードは **MIT License** です（[LICENSE](./LICENSE)）。
 - **Respect & Credits**:
   - **[Equim-chan/mjai-reviewer](https://github.com/Equim-chan/mjai-reviewer)** — 「1戦まるごと1枚の単一 HTML で軽快に俯瞰できる」素晴らしい牌譜検討ビューア体験を土台として活用させていただいています。
-  - **Miai / `mikiri` (`nanomena/mikiri`)** — 東風戦（`--east-only`）にネイティブ対応した高速な C++ 推論エンジン・モデルを、メイン審判として外部 CLI 連携で利用しています。
+  - **Miai / [`nanomena/mikiri`](https://github.com/nanomena/mikiri)** — 東風戦（`--east-only`）にネイティブ対応した高速な C++ 推論エンジン・モデルを、メイン審判として外部 CLI 連携で利用しています。
   - **[Equim-chan/Mortal](https://github.com/Equim-chan/Mortal)** (AGPL-3.0) / **[critter-mj/akochan](https://github.com/critter-mj/akochan)** — 任意の第2審判およびベース HTML 生成エンジンとして連携しています。
 - 本ツールと連携する外部オープンソースソフトウェアおよび学習済みモデルは各プロジェクトのライセンスに従います（本リポジトリには外部プロジェクトのコード本体・学習済みウェイトを同梱していません）。
