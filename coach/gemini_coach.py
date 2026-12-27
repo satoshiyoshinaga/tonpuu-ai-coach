@@ -540,7 +540,10 @@ def call_gemini_generate_content(
                     raw = json.loads(resp.read().decode("utf-8"))
                     return raw, current_model
             except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", errors="replace")
+                try:
+                    body = exc.read().decode("utf-8", errors="replace")
+                finally:
+                    exc.close()
                 last_exc = RuntimeError(
                     f"Gemini API HTTP {exc.code} エラー ({current_model}): {body[:500]}"
                 )

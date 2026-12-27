@@ -70,6 +70,10 @@ def _summarize_mikiri_result(
 
     common_ng: int | None = None
     html_path = reports_dir / f"{ref}_mortal.html"
+    if not html_path.is_file():
+        alt_html = reports_dir / f"{ref}.html"
+        if alt_html.is_file():
+            html_path = alt_html
     if html_path.is_file():
         try:
             m_rev = parse_mjai_html(html_path)

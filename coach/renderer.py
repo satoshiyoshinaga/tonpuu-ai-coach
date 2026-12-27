@@ -284,6 +284,17 @@ COACH_CSS = f"""{STYLE_START}<style>
   color: #166534;
   font-weight: 700;
 }}
+.gc-miai-recommend {{
+  margin: 10px 0 4px 0;
+  padding: 9px 12px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-left: 4px solid #3b82f6;
+  border-radius: 6px;
+  color: #334155;
+  font-size: 0.86rem;
+  line-height: 1.55;
+}}
 .gc-miai-badge {{
   display: inline-block;
   margin-left: 6px;
@@ -867,7 +878,7 @@ def _build_summary_html(
             headline = html.escape(adv.headline if adv else f"{m.player_action} → {m.ai_action}")
             table_html = _render_mistake_table_html(m)
             miai_bar = _miai_bar_html(mi)
-            advice_body = ""
+            advice_col = ""
             if adv:
                 advice_body = (
                     f'<div class="gc-summary-advice">'
@@ -876,6 +887,7 @@ def _build_summary_html(
                     f'<div class="gc-summary-takeaway">💡 {html.escape(adv.takeaway)}</div>'
                     f'</div>'
                 )
+                advice_col = f'  <div class="gc-mistake-text">{advice_body}</div>'
             mistake_items.append(
                 f'<li class="gc-item-{html.escape(sev)}">'
                 f'{_severity_badge_html(sev)}{_miai_badge_html(mi)}'
@@ -886,20 +898,31 @@ def _build_summary_html(
                 f'{miai_bar}'
                 f'<div class="gc-mistake-body">'
                 f'  <div class="gc-mistake-board">{table_html}</div>'
-                f'  <div class="gc-mistake-text">{advice_body}</div>'
+                f'{advice_col}'
                 f'</div>'
                 f'</li>'
             )
         list_html = f'<ul class="gemini-coach-list">{"".join(mistake_items)}</ul>'
 
+    miai_hint_html = ""
+    if top_mistakes and not result.advices and not result.overall_summary:
+        miai_hint_html = (
+            '<div class="gc-miai-recommend">'
+            '💡 候補評価バー・向聴/受け入れ計算・他家別放銃危険度・局面コピーボタン付きの決定論的ファクトパネルを使うには、'
+            'ローカルへの <strong>Miai (<code>mikiri-cli</code> + モデル)</strong> の導入を推奨します'
+            '（Gemini による文章解説を追記する場合は <code>--with-gemini</code> を指定）。'
+            '</div>'
+        )
+
     summary_p = f'<p>{html.escape(result.overall_summary)}</p>' if result.overall_summary else ""
     return (
         f'{SUMMARY_START}'
         f'<div class="gemini-coach-card">'
-        f'<h2>🎓 Gemini 麻雀コーチ振り返り（A級以上エラー {len(top_mistakes)}件）</h2>'
+        f'<h2>🎓 AI 麻雀コーチ振り返り（A級以上エラー {len(top_mistakes)}件）</h2>'
         f'{scorecard_html}'
-        f'<div class="gemini-coach-meta">プレイヤー: {html.escape(review.player_name)}（{html.escape(review.rule)}） / 解説モデル: {html.escape(result.model)}</div>'
+        f'<div class="gemini-coach-meta">プレイヤー: {html.escape(review.player_name)}（{html.escape(review.rule)}） / モード: {html.escape(result.model)}</div>'
         f'{summary_p}'
+        f'{miai_hint_html}'
         f'{themes_html}'
         f'{list_html}'
         f"</div>"
@@ -1379,18 +1402,31 @@ def _build_dual_toggle_summary_html(
         "p.classList.toggle('gc-ai-panel-active', p.getAttribute('data-gc-panel')===target);"
         "});"
         "}"
+        "function gcMarkCopied(btn){"
+        "var orig=btn.getAttribute('data-orig-label')||btn.textContent;"
+        "btn.setAttribute('data-orig-label',orig);"
+        "btn.textContent='✅ コピーしました';"
+        "btn.classList.add('gc-copied');"
+        "setTimeout(function(){btn.textContent=orig;btn.classList.remove('gc-copied');},1800);"
+        "}"
+        "function gcFallbackCopy(txt,btn){"
+        "var ta=document.createElement('textarea');"
+        "ta.value=txt;"
+        "ta.setAttribute('readonly','');"
+        "ta.style.position='fixed';ta.style.opacity='0';ta.style.left='-9999px';"
+        "document.body.appendChild(ta);"
+        "ta.select();"
+        "try{if(document.execCommand('copy'))gcMarkCopied(btn);}finally{document.body.removeChild(ta);}"
+        "}"
         "function gcCopyFact(btn){"
         "var id=btn.getAttribute('data-copy-target');"
         "var el=document.getElementById(id);"
         "if(!el)return;"
         "var txt=el.value||el.textContent||'';"
         "if(navigator.clipboard&&navigator.clipboard.writeText){"
-        "navigator.clipboard.writeText(txt).then(function(){"
-        "var orig=btn.textContent;"
-        "btn.textContent='✅ コピーしました';"
-        "btn.classList.add('gc-copied');"
-        "setTimeout(function(){btn.textContent=orig;btn.classList.remove('gc-copied');},1800);"
-        "});"
+        "navigator.clipboard.writeText(txt).then(function(){gcMarkCopied(btn);}).catch(function(){gcFallbackCopy(txt,btn);});"
+        "}else{"
+        "gcFallbackCopy(txt,btn);"
         "}"
         "}"
         "</script>"

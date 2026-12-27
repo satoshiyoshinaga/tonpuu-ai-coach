@@ -120,7 +120,7 @@ def load_dashboard_rows(
     player_name: str = "",
     mortal_min_ev_loss: float = 1.5,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """inbox/*.json + mortal_summary.jsonl + miai_summary.jsonl + *_mortal.html を結合して時系列リストを返す。"""
+    """inbox/*.json + mortal_summary.jsonl + miai_summary.jsonl + レポートHTML(*_mortal.html / *.html) を結合して時系列リストを返す。"""
     resolved_player = player_name.strip() or _detect_primary_player(inbox_dir)
     if not resolved_player:
         return "", []
@@ -164,12 +164,13 @@ def load_dashboard_rows(
         m = mortal_map.get(ref) or {}
         mi = miai_map.get(ref) or {}
 
-        hp = reports_dir / f"{ref}_mortal.html"
-        has_html = hp.is_file()
+        hp_mortal = reports_dir / f"{ref}_mortal.html"
+        hp_plain = reports_dir / f"{ref}.html"
+        hp = hp_mortal if hp_mortal.is_file() else (hp_plain if hp_plain.is_file() else None)
         m_bad: int | None = None
         riichi_def: int | None = None
         mid_err: int | None = None
-        if has_html:
+        if hp is not None:
             try:
                 rev = parse_mjai_html(hp)
                 cats: Counter[str] = Counter()
@@ -204,7 +205,7 @@ def load_dashboard_rows(
             "miai_s_cnt": int(mi["s_count"]) if mi.get("s_count") is not None else None,
             "miai_match": round(float(mi["match_rate"]), 2) if mi.get("match_rate") is not None else None,
             "common_ng": int(mi["common_ng_count"]) if mi.get("common_ng_count") is not None else None,
-            "html": f"{ref}_mortal.html" if has_html else None,
+            "html": hp.name if hp is not None else None,
         })
 
     rows.sort(key=lambda r: (r["dt"], r["ref"]))
@@ -692,7 +693,7 @@ function render() {{
       `Miai: S+A <b>${{r.miai_sa_rate ?? '-'}}%</b> / 1打損 <b>${{r.miai_pt_loss ?? '-'}}</b> / S級 <b>${{r.miai_s_cnt ?? '-'}}</b> ｜ ` +
       `Mortal: 一致 <b>${{r.mortal_match ?? '-'}}%</b> / R <b>${{r.mortal_rating ?? '-'}}</b> / 対リーチ押引ミス <b>${{r.riichi_def ?? '-'}}</b>`;
     document.getElementById("detailLink").innerHTML = r.html
-      ? `<a href="${{encodeURI(r.html)}}" target="_blank">Mortal HTMLレポートを開く →</a>`
+      ? `<a href="${{encodeURI(r.html)}}" target="_blank" rel="noopener">HTMLレポートを開く →</a>`
       : `<span style="color:var(--muted)">HTMLレポートなし</span>`;
   }});
 }}

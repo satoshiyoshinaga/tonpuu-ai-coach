@@ -93,10 +93,36 @@ def classify_mistake(m: MistakeEntry) -> str:
     return "終盤の打牌・守備 (12巡~)"
 
 
-def load_games(reports_dir: Path, inbox_dir: Path, last_n: int | None = None) -> list[dict]:
-    games: list[dict] = []
+def _iter_report_htmls(reports_dir: Path, inbox_dir: Path) -> list[tuple[str, Path]]:
+    """Discover mjai-reviewer HTML reports (preferring <ref>_mortal.html, falling back to <ref>.html)."""
+    by_ref: dict[str, Path] = {}
     for html_path in sorted(reports_dir.glob("*_mortal.html")):
         ref = html_path.stem.removesuffix("_mortal")
+        by_ref[ref] = html_path
+
+    for html_path in sorted(reports_dir.glob("*.html")):
+        if html_path.name.endswith("_mortal.html"):
+            continue
+        ref = html_path.stem
+        if ref in by_ref or ref == "point_ai_dashboard":
+            continue
+        if (inbox_dir / f"{ref}.json").is_file():
+            by_ref[ref] = html_path
+            continue
+        try:
+            with html_path.open("r", encoding="utf-8", errors="ignore") as fh:
+                head = fh.read(4096)
+        except OSError:
+            continue
+        if "<title>牌譜検討" in head or "kyoku-heading" in head:
+            by_ref[ref] = html_path
+
+    return [(ref, by_ref[ref]) for ref in sorted(by_ref)]
+
+
+def load_games(reports_dir: Path, inbox_dir: Path, last_n: int | None = None) -> list[dict]:
+    games: list[dict] = []
+    for ref, html_path in _iter_report_htmls(reports_dir, inbox_dir):
         jp = inbox_dir / f"{ref}.json"
         dt_str, dt, room = parse_played_at(jp)
         try:
@@ -303,7 +329,7 @@ def main() -> None:
 
     games = load_games(args.reports_dir, args.inbox_dir, last_n=args.last)
     if not games:
-        print("解析済みの *_mortal.html レポートが見つかりませんでした。")
+        print("解析済みの mjai-reviewer HTML レポート（*_mortal.html / *.html）が見つかりませんでした。")
         sys.exit(1)
 
     tot_dec = sum(g["total"] for g in games)

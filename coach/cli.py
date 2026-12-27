@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""CLI for running the Gemini Mahjong coach on a mjai-reviewer HTML report.
+"""CLI for injecting deterministic Miai fact panels (and optional Gemini prose) into mjai-reviewer HTML reports.
 
 Examples:
   python3 -m coach.cli data/reports/example_game.html
-  python3 -m coach.cli data/reports/<file>.html --top 5 --dry-run
+  python3 -m coach.cli data/reports/example_game.html --with-gemini
+  python3 -m coach.cli data/reports/<file>.html --top 5 --with-gemini --dry-run
 """
 from __future__ import annotations
 
@@ -198,12 +199,18 @@ def run_coach_on_report(
         primary_a = a_threshold
         primary_extras = None
 
+    default_fact_mode_label = (
+        "Miai 数値評価＋計算済みファクト"
+        if miai_bundle is not None
+        else "盤面スコアカード表示（Miai 未検出）"
+    )
+
     if not primary_top:
         print("[coach] A級以上のミスが0件のため、スコアカードのみ出力します。", flush=True)
         if dry_run:
             return None
         result = CoachingResult(
-            model=model or DEFAULT_MODEL,
+            model=(model or DEFAULT_MODEL) if enable_gemini else default_fact_mode_label,
             overall_summary="",
             focus_themes=[],
             advices=[],
@@ -224,12 +231,19 @@ def run_coach_on_report(
             return None
 
         if not enable_gemini:
-            print(
-                "[coach] Miai 数値評価＋計算済みファクトモードで出力します（Gemini 文章解説はオフ）。",
-                flush=True,
-            )
+            if miai_bundle is not None:
+                print(
+                    "[coach] Miai 数値評価＋計算済みファクトモードで出力します（Gemini 文章解説はオフ）。",
+                    flush=True,
+                )
+            else:
+                print(
+                    "[coach] Miai (mikiri-cli) 未検出のため盤面スコアカードのみで出力します"
+                    "（決定論的ファクトパネルを使うにはローカルへの Miai 配置を推奨。文章解説は --with-gemini）。",
+                    flush=True,
+                )
             result = CoachingResult(
-                model="Miai 数値評価＋計算済みファクト",
+                model=default_fact_mode_label,
                 overall_summary="",
                 focus_themes=[],
                 advices=[],
@@ -294,7 +308,7 @@ def run_coach_on_report(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="mjai-reviewer HTML レポートに Gemini 打牌解説を追加するコーチ CLI"
+        description="mjai-reviewer HTML レポートに決定論的ファクトパネル（任意で --with-gemini 文章解説）を注入するコーチ CLI"
     )
     parser.add_argument("html_path", help="mjai-reviewer が出力した HTML ファイルのパス")
     parser.add_argument(

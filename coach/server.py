@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""雀魂の天鳳/6 JSONを受け取り、自動で Mortal / akochan / Miai 解析＆Gemini コーチを実行するローカルサーバー。
+"""雀魂の天鳳/6 JSONを受け取り、自動で Mortal / akochan / Miai 解析＆ファクトパネル（任意で Gemini 解説）を注入するローカルサーバー。
 
 使い方:
   tonpuu-server --player <あなたの雀魂プレイヤー名>
@@ -109,6 +109,7 @@ def refresh_runtime_config(
         "mortal_model": Path(os.environ.get("MORTAL_MODEL", str(DEFAULT_MORTAL_MODEL))),
         "grp_model": Path(os.environ.get("MORTAL_GRP_MODEL", str(DEFAULT_GRP_MODEL))),
         "enable_coach": True,
+        "coach_with_gemini": os.environ.get("COACH_WITH_GEMINI", "0") == "1",
         "coach_top": int(os.environ["COACH_TOP_N"]) if os.environ.get("COACH_TOP_N") else None,
         "coach_s_threshold": float(os.environ.get("COACH_S_THRESHOLD", "3.0")),
         "coach_min_loss": float(os.environ.get("COACH_MIN_LOSS", "1.5")),
@@ -582,7 +583,7 @@ def inject_game_metadata(html_path: Path, json_path: Path) -> str | None:
     return played_at
 
 
-def has_gemini_coach(html_path: Path) -> bool:
+def has_gemini_coach(html_path: Path, *, require_gemini: bool = False) -> bool:
     if not html_path.exists():
         return False
     try:
@@ -591,7 +592,19 @@ def has_gemini_coach(html_path: Path) -> bool:
         return False
     if "(API失敗・盤面のみ表示)" in text or "※Gemini API エラー（" in text:
         return False
-    return "<!-- GEMINI_COACH_SUMMARY_START -->" in text or "<!-- GEMINI_COACH_ENTRY_START -->" in text
+    has_markers = (
+        "<!-- GEMINI_COACH_SUMMARY_START -->" in text
+        or "<!-- GEMINI_COACH_ENTRY_START -->" in text
+    )
+    if not has_markers:
+        return False
+    if require_gemini:
+        return (
+            "gc-summary-advice" in text
+            or "<!-- GEMINI_COACH_ENTRY_START -->" in text
+            or "gc-no-major" in text
+        )
+    return True
 
 
 def update_point_ai_dashboard() -> Path | None:
@@ -655,11 +668,14 @@ def worker_loop() -> None:
                         )
                     except Exception as miai_exc:
                         print(f"[worker] miai skipped/failed for {ref}: {miai_exc}", flush=True)
-                if CONFIG["enable_coach"] and not has_gemini_coach(html_path):
+                want_gemini = bool(CONFIG.get("coach_with_gemini", False))
+                if CONFIG["enable_coach"] and not has_gemini_coach(
+                    html_path, require_gemini=want_gemini
+                ):
                     try:
                         from coach.cli import run_coach_on_report
 
-                        print(f"[worker] running Gemini coach on cached report: {ref}", flush=True)
+                        print(f"[worker] running coach injection on cached report: {ref}", flush=True)
                         run_coach_on_report(
                             html_path,
                             top_n=CONFIG["coach_top"],
@@ -667,6 +683,7 @@ def worker_loop() -> None:
                             a_threshold=CONFIG["coach_min_loss"],
                             max_mistakes=CONFIG["coach_max_mistakes"],
                             inject_html=True,
+                            enable_gemini=want_gemini,
                         )
                     except Exception as coach_exc:
                         print(f"[worker] coach skipped/failed for {ref}: {coach_exc}", flush=True)
@@ -812,18 +829,19 @@ def worker_loop() -> None:
                         a_threshold=CONFIG["coach_min_loss"],
                         max_mistakes=CONFIG["coach_max_mistakes"],
                         inject_html=True,
+                        enable_gemini=bool(CONFIG.get("coach_with_gemini", False)),
                     )
                 except Exception as coach_exc:
                     print(f"[worker] coach skipped/failed for {ref}: {coach_exc}", flush=True)
-
-            if CONFIG["auto_dashboard"] and (not is_batch or JOB_QUEUE.empty()):
-                update_point_ai_dashboard()
 
             if not is_batch:
                 notify_macos(f"{engine}解析完了", f"Rating: {rating_str} ({elapsed:.0f}秒) - {ref}")
 
             if CONFIG["auto_open"] and not is_batch and html_path.exists():
                 subprocess.run(["open", str(html_path)], check=False)
+
+            if CONFIG["auto_dashboard"] and (not is_batch or JOB_QUEUE.empty()):
+                update_point_ai_dashboard()
         except Exception as exc:
             print(f"[worker] unexpected error: {exc}", flush=True)
         finally:
@@ -1043,7 +1061,9 @@ def main(
 ) -> None:
     refresh_runtime_config(start_dir=start_dir, env_file=env_file)
 
-    parser = argparse.ArgumentParser(description="Local Mortal/akochan + Miai + Gemini auto-review server")
+    parser = argparse.ArgumentParser(
+        description="Local Mortal/akochan + Miai auto-review server (deterministic fact panel + optional Gemini)"
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--player", default=CONFIG["player_name"])
@@ -1064,7 +1084,18 @@ def main(
         help="東風 GRP の .pth モデルパス",
     )
     parser.add_argument("--no-open", action="store_true")
-    parser.add_argument("--no-coach", action="store_true", help="Gemini 解説コーチを無効化する")
+    parser.add_argument("--no-coach", action="store_true", help="HTML へのファクトパネル／コーチ注入を無効化する")
+    parser.add_argument(
+        "--with-gemini",
+        action="store_true",
+        default=CONFIG["coach_with_gemini"],
+        help="コーチ注入時に Gemini API による自然言語解説も生成する（環境変数 COACH_WITH_GEMINI=1 でも可）",
+    )
+    parser.add_argument(
+        "--no-dashboard",
+        action="store_true",
+        help="対局解析完了後の point_ai_dashboard.html 自動更新を無効化する",
+    )
     parser.add_argument(
         "--no-miai",
         action="store_true",
@@ -1080,7 +1111,7 @@ def main(
         "--coach-top",
         type=int,
         default=CONFIG["coach_top"],
-        help="Gemini 解説の件数を固定する場合に指定（未指定時は重大度しきい値ベース）",
+        help="抽出エラー件数を固定する場合に指定（未指定時は重大度しきい値ベース）",
     )
     parser.add_argument(
         "--coach-s-threshold",
@@ -1142,6 +1173,9 @@ def main(
     CONFIG["grp_model"] = Path(args.grp_model)
     CONFIG["auto_open"] = not args.no_open
     CONFIG["enable_coach"] = not args.no_coach
+    CONFIG["coach_with_gemini"] = bool(args.with_gemini)
+    if args.no_dashboard:
+        CONFIG["auto_dashboard"] = False
     CONFIG["enable_miai"] = not args.no_miai
     CONFIG["miai_bot"] = args.miai_bot
     CONFIG["coach_top"] = args.coach_top

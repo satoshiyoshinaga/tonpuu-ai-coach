@@ -618,8 +618,68 @@ class TestRendererRegressions(unittest.TestCase):
         self.assertIn("向聴・受け入れ同一", card_html)
         self.assertIn("11.2%", card_html)
         self.assertIn("gcCopyFact", card_html)
+        self.assertIn("gcFallbackCopy", card_html)
         self.assertIn("📋 局面をコピーして AGY に聞く", card_html)
         self.assertEqual(_strip_existing_coach_blocks(card_html), "")
+
+    def test_single_view_without_miai_recommends_local_miai_without_empty_advice_col(self) -> None:
+        """Without Miai and without --with-gemini, single-view shows local Miai recommendation and no blank right column."""
+        from coach.renderer import _build_summary_html
+
+        dummy_m = MistakeEntry(
+            entry_index=0,
+            kyoku_id="kyoku-0-0",
+            kyoku_label="東1局",
+            end_status="流局",
+            turn_label="6巡目",
+            turn_num=6,
+            remaining_tiles=45,
+            player_seat=0,
+            player_wind="東",
+            is_dealer=True,
+            scores=[25000, 25000, 25000, 25000],
+            player_rank=1,
+            score_diff_top=0,
+            score_diff_last=0,
+            dora_indicators=["1m"],
+            dora_tiles=["2m"],
+            riichi_players=[],
+            hand=["2m", "3m", "4m", "2p", "3p", "4p", "5s", "6s", "7s", "東", "東", "白", "中"],
+            melds=[],
+            trigger_label="自摸 發",
+            player_action="打 白",
+            ai_action="打 中",
+            ai_name="akochan",
+            ev_label="EV",
+            player_ev=100.0,
+            ai_ev=120.0,
+            ev_loss=3.2,
+            candidates=[],
+        )
+        rev = GameReview(
+            html_path=Path("dummy.html"),
+            ai_name="akochan",
+            game_length="東風",
+            player_id=0,
+            player_name="Hero",
+            rating="88.5",
+            rule="東風",
+            players=["Hero", "p1", "p2", "p3"],
+            total_entries=50,
+            mistakes=[dummy_m],
+        )
+        res = CoachingResult(
+            model="盤面スコアカード表示（Miai 未検出）",
+            overall_summary="",
+            focus_themes=[],
+            advices=[],
+        )
+        html_out = _build_summary_html(rev, [dummy_m], res)
+        self.assertIn("gc-miai-recommend", html_out)
+        self.assertIn("mikiri-cli", html_out)
+        self.assertIn("盤面スコアカード表示（Miai 未検出）", html_out)
+        self.assertNotIn('<div class="gc-mistake-text">', html_out)
+        self.assertEqual(_strip_existing_coach_blocks(html_out), "")
 
 
 class TestDashboardRegressions(unittest.TestCase):
@@ -750,6 +810,72 @@ class TestDashboardRegressions(unittest.TestCase):
                 self.assertTrue(out.is_file())
                 self.assertFalse((reports / "point_ai_dashboard.html.tmp").exists())
                 self.assertIn("2,103 pt", out.read_text(encoding="utf-8"))
+
+    def test_akochan_plain_html_fallback_and_require_gemini_flag(self) -> None:
+        import json
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from coach import server as srv
+        from coach.dashboard import load_dashboard_rows
+        from coach.stats import _iter_report_htmls
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inbox = root / "inbox"
+            reports = root / "reports"
+            inbox.mkdir()
+            reports.mkdir()
+
+            for ref in ("261227-ako-0001", "261227-both-0002"):
+                g = {
+                    "ref": ref,
+                    "title": ["玉の間東喰赤", "2026/12/27 19:00:00"],
+                    "name": ["Hero", "Opp1", "Opp2", "Opp3"],
+                    "dan": ["雀聖★1", "雀聖★1", "雀豪★3", "雀聖★2"],
+                    "rate": [2200, 1500, 1800, 3000],
+                    "sc": [34000, 24.0, 26000, 6.0, 22000, -8.0, 18000, -22.0],
+                }
+                (inbox / f"{ref}.json").write_text(json.dumps(g, ensure_ascii=False), encoding="utf-8")
+
+            minimal_report = "<html><head><title>牌譜検討</title></head><body></body></html>"
+            (reports / "261227-ako-0001.html").write_text(minimal_report, encoding="utf-8")
+            (reports / "261227-both-0002.html").write_text(minimal_report, encoding="utf-8")
+            (reports / "261227-both-0002_mortal.html").write_text(minimal_report, encoding="utf-8")
+            (reports / "point_ai_dashboard.html").write_text("<html><head><title>Dashboard</title></head></html>", encoding="utf-8")
+            (reports / "portfolio_summary.html").write_text("<html><head><title>Portfolio</title></head></html>", encoding="utf-8")
+
+            _, rows = load_dashboard_rows(inbox, reports, player_name="Hero")
+            by_ref = {r["ref"]: r["html"] for r in rows}
+            self.assertEqual(by_ref["261227-ako-0001"], "261227-ako-0001.html")
+            self.assertEqual(by_ref["261227-both-0002"], "261227-both-0002_mortal.html")
+
+            discovered = dict(_iter_report_htmls(reports, inbox))
+            self.assertEqual(set(discovered.keys()), {"261227-ako-0001", "261227-both-0002"})
+            self.assertEqual(discovered["261227-ako-0001"].name, "261227-ako-0001.html")
+            self.assertEqual(discovered["261227-both-0002"].name, "261227-both-0002_mortal.html")
+
+            fact_only = root / "fact_only.html"
+            fact_only.write_text(
+                "<!-- GEMINI_COACH_SUMMARY_START --><div class='gc-fact-panel'>fact</div><!-- GEMINI_COACH_SUMMARY_END -->",
+                encoding="utf-8",
+            )
+            self.assertTrue(srv.has_gemini_coach(fact_only, require_gemini=False))
+            self.assertFalse(srv.has_gemini_coach(fact_only, require_gemini=True))
+
+            with_prose = root / "with_prose.html"
+            with_prose.write_text(
+                "<!-- GEMINI_COACH_SUMMARY_START --><div class='gc-summary-advice'>prose</div><!-- GEMINI_COACH_SUMMARY_END -->",
+                encoding="utf-8",
+            )
+            self.assertTrue(srv.has_gemini_coach(with_prose, require_gemini=True))
+
+            with mock.patch.dict(os.environ, {"COACH_WITH_GEMINI": "1"}, clear=False):
+                srv.refresh_runtime_config()
+                self.assertTrue(srv.CONFIG["coach_with_gemini"])
+            srv.refresh_runtime_config()
 
 
 if __name__ == "__main__":
