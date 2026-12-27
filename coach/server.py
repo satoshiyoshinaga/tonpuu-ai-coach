@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""雀魂の天鳳/6 JSONを受け取り、自動で Mortal / akochan / Miai 解析＆ファクトパネル（任意で Gemini 解説）を注入するローカルサーバー。
+"""雀魂の天鳳/6 JSONを受け取り、自動で Mortal / Miai 解析＆ファクトパネル（任意で Gemini 解説）を注入するローカルサーバー。
 
 使い方:
-  tonpuu-server --player <あなたの雀魂プレイヤー名>
-  python3 -m coach.server --engine akochan --player <あなたの雀魂プレイヤー名>
+  tonpuu-server --engine mortal --player <あなたの雀魂プレイヤー名>
   python3 server.py --no-open
 """
 from __future__ import annotations
@@ -1062,7 +1061,7 @@ def main(
     refresh_runtime_config(start_dir=start_dir, env_file=env_file)
 
     parser = argparse.ArgumentParser(
-        description="Local Mortal/akochan + Miai auto-review server (deterministic fact panel + optional Gemini)"
+        description="Local Mortal + Miai auto-review server (deterministic fact panel + optional Gemini)"
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)

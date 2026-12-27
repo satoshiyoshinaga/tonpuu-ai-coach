@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI for cross-game portfolio analysis & dual-AI (Mortal x akochan) cross-check.
+"""CLI for cross-game portfolio analysis (Mortal-centered trend & weakness profiler).
 
 Examples:
   python3 -m coach.profile --player <プレイヤー名>
@@ -74,7 +74,7 @@ def generate_portfolio_llm_summary(markdown_data: str, model: str | None = None)
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="inbox の複数対局を横断集計し、Mortal × akochan クロスチェックレポートを生成する CLI"
+        description="inbox の複数対局を横断集計し、Mortal ベースの弱点・トレンド分析レポートを生成する CLI"
     )
     parser.add_argument("--inbox", type=Path, default=DEFAULT_INBOX, help="天鳳JSONが置かれた inbox ディレクトリ")
     parser.add_argument("--reports", type=Path, default=DEFAULT_REPORTS, help="HTMLレポートが置かれた reports ディレクトリ")
