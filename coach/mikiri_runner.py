@@ -476,9 +476,9 @@ def _actual_action_after(
 
     # Case 2: Another player's discard (call vs pass decision)
     if ev["type"] == "dahai" and ev.get("actor") != viewer_seat:
-        # Skip reach_accepted if present
+        # Skip reach_accepted and kan dora reveal events if present
         check_idx = idx + 1
-        if check_idx < len(events) and events[check_idx]["type"] == "reach_accepted":
+        while check_idx < len(events) and events[check_idx]["type"] in ("reach_accepted", "dora"):
             check_idx += 1
         if check_idx < len(events):
             cand = events[check_idx]

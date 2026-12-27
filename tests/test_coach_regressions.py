@@ -137,6 +137,41 @@ class TestMikiriConverterRegressions(unittest.TestCase):
         ]
         self.assertIsNone(_actual_action_after(events_reach, 0, viewer_seat=0))
 
+    def test_actual_action_after_skips_kan_dora_reveal(self) -> None:
+        """Regression: opponent discard after kakan/daiminkan emits dora before end_kyoku or meld."""
+        # Opponent discards after kakan -> dora reveal -> end_kyoku (viewer ron)
+        events_ron = [
+            {"type": "dahai", "actor": 1, "pai": "8s", "tsumogiri": True},
+            {"type": "dora", "dora_marker": "4s"},
+            {"type": "end_kyoku"},
+        ]
+        self.assertIsNone(_actual_action_after(events_ron, 0, viewer_seat=3))
+
+        # Opponent discards after kakan -> dora reveal -> viewer calls pon
+        events_pon = [
+            {"type": "dahai", "actor": 1, "pai": "2s", "tsumogiri": False},
+            {"type": "dora", "dora_marker": "4s"},
+            {"type": "pon", "actor": 3, "target": 1, "pai": "2s", "consumed": ["2s", "2s"]},
+        ]
+        self.assertEqual(_actual_action_after(events_pon, 0, viewer_seat=3), ("call", "2s", "ポン 2s"))
+
+        # Opponent riichi discard after kakan -> reach_accepted -> dora -> end_kyoku
+        events_riichi_dora_ron = [
+            {"type": "dahai", "actor": 1, "pai": "6p", "tsumogiri": False},
+            {"type": "reach_accepted", "actor": 1},
+            {"type": "dora", "dora_marker": "7m"},
+            {"type": "end_kyoku"},
+        ]
+        self.assertIsNone(_actual_action_after(events_riichi_dora_ron, 0, viewer_seat=3))
+
+        # Opponent discards after kakan -> dora reveal -> next player draws (viewer passed)
+        events_pass = [
+            {"type": "dahai", "actor": 1, "pai": "2s", "tsumogiri": False},
+            {"type": "dora", "dora_marker": "4s"},
+            {"type": "tsumo", "actor": 2, "pai": "?"},
+        ]
+        self.assertEqual(_actual_action_after(events_pass, 0, viewer_seat=3), ("pass", "", "スルー"))
+
     def test_bot_pt_per_unit_4p_matches_mikiri_c_api(self) -> None:
         # 4p C: weights=[3,3,9,1] -> 12500 * 16 / (1.5 * 10000) = 13.333333...
         self.assertAlmostEqual(bot_pt_per_unit_4p("C"), 40.0 / 3.0, places=6)
