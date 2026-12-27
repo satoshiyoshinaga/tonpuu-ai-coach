@@ -622,5 +622,99 @@ class TestRendererRegressions(unittest.TestCase):
         self.assertEqual(_strip_existing_coach_blocks(card_html), "")
 
 
+class TestDashboardRegressions(unittest.TestCase):
+    """Regressions for coach/dashboard.py (point x AI interactive dashboard)."""
+
+    def test_load_and_build_dashboard_html_with_auto_player_and_escaping(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from coach.dashboard import (
+            build_dashboard_html,
+            load_dashboard_rows,
+            main as dashboard_main,
+            render_text_summary,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inbox = root / "inbox"
+            reports = root / "reports"
+            inbox.mkdir()
+            reports.mkdir()
+
+            games = [
+                {
+                    "ref": "261101-game-0001",
+                    "title": ["玉の間東喰赤", "2026/11/01 20:00:00"],
+                    "name": ["OpponentA", "Test<Player>", "OpponentB", "OpponentC"],
+                    "dan": ["雀聖★1", "雀聖★3", "雀豪★3", "雀聖★2"],
+                    "rate": [2000, 4600, 1800, 3100],
+                    "sc": [20000, -10.0, 35000, 25.0, 25000, 5.0, 20000, -20.0],
+                },
+                {
+                    "ref": "261202-game-0002",
+                    "title": ["玉の間東喰赤", "2026/12/02 21:30:00"],
+                    "name": ["Test<Player>", "OpponentA", "OpponentB", "OpponentC"],
+                    "dan": ["雀聖★3", "雀聖★1", "雀豪★3", "雀聖★2"],
+                    "rate": [4720, 1950, 1820, 3050],
+                    "sc": [15000, -25.0, 32000, 22.0, 28000, 8.0, 25000, -5.0],
+                },
+            ]
+            for g in games:
+                (inbox / f"{g['ref']}.json").write_text(
+                    json.dumps(g, ensure_ascii=False), encoding="utf-8"
+                )
+
+            (reports / "mortal_summary.jsonl").write_text(
+                "\n".join([
+                    json.dumps({"ref": "261101-game-0001", "rating": 94.5, "match_rate": 83.2}),
+                    json.dumps({"ref": "261202-game-0002", "rating": 92.1, "match_rate": 79.8}),
+                ]),
+                encoding="utf-8",
+            )
+            (reports / "miai_summary.jsonl").write_text(
+                "\n".join([
+                    json.dumps({"ref": "261101-game-0001", "avg_pt_loss": 0.045, "sa_rate": 8.5, "s_count": 2, "match_rate": 71.0, "common_ng_count": 1}),
+                    json.dumps({"ref": "261202-game-0002", "avg_pt_loss": 0.072, "sa_rate": 12.0, "s_count": 5, "match_rate": 65.0, "common_ng_count": 3}),
+                ]),
+                encoding="utf-8",
+            )
+
+            # Auto-detect primary player when player_name is omitted
+            player, rows = load_dashboard_rows(inbox, reports, player_name="")
+            self.assertIn(player, {"Test<Player>", "OpponentA", "OpponentB", "OpponentC"})
+
+            player, rows = load_dashboard_rows(inbox, reports, player_name="Test<Player>")
+            self.assertEqual(player, "Test<Player>")
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["rank"], 1)
+            self.assertEqual(rows[0]["rate"], 4600)
+            self.assertEqual(rows[1]["rank"], 4)
+            self.assertEqual(rows[1]["rate"], 4720)
+
+            summary_txt = render_text_summary(player, rows)
+            self.assertIn("2026-11", summary_txt)
+            self.assertIn("2026-12", summary_txt)
+
+            html_doc = build_dashboard_html(player, rows, default_window=20)
+            self.assertIn("Test&lt;Player&gt;", html_doc)
+            self.assertNotIn("Test<Player>", html_doc)
+            self.assertIn("Plotly.newPlot", html_doc)
+            self.assertIn("4,720 pt", html_doc)
+
+            out_html = reports / "out_dash.html"
+            rc = dashboard_main([
+                "--inbox", str(inbox),
+                "--reports", str(reports),
+                "--player", "Test<Player>",
+                "--out", str(out_html),
+                "--window", "20",
+            ])
+            self.assertEqual(rc, 0)
+            self.assertTrue(out_html.is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

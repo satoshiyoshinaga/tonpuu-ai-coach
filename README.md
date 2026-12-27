@@ -19,10 +19,12 @@
    - 複数対局の Mortal 評価と Miai (`mikiri`) 評価を並列突合し、両 AI が一致して指摘した「真の悪手（両AI共通NG）」と AI 割れ局面を Markdown / JSON でレポート出力します。
 3. **Miai 時系列トラッキング & 推移グラフ (`coach.miai_stats` / `tonpuu-miai-stats`)**
    - `miai_summary.jsonl` とキャッシュから、S級ミス数・S+A悪手率・AI一致率・1打平均 pt 損・両AI共通NG の時系列推移・前半 vs 後半比較・月別集計・3段 PNG グラフを出力します（`--backfill-last` / `--backfill-all` で過去対局の一括バックフィルにも対応）。
-4. **複数対局 横断分析 & Mortal/akochan 統計グラフ (`coach.profile` / `coach.stats`)**
+4. **段位ポイント推移 × AI解析 インタラクティブダッシュボード (`coach.dashboard` / `tonpuu-dashboard`)**
+   - ローカル牌譜 (`inbox/*.json`) の実段位ポイント（`rate`）・着順と、`Miai`（S+A悪手率・1打平均pt損）・`Mortal`（一致率・対リーチ押し引きミス）を同じ時間軸で同期表示する単一 HTML ダッシュボード（Plotly.js）を生成します（標準ライブラリのみで動作、移動平均ウィンドウ切替・対局クリックで `*_mortal.html` へ直接遷移、`--png-out` で PNG 併出力にも対応）。
+5. **複数対局 横断分析 & Mortal/akochan 統計グラフ (`coach.profile` / `coach.stats`)**
    - `coach.profile`（`tonpuu-profile`）：Mortal × akochan の横断集計、巡目別・着順別・カテゴリ別の癖、成長トレンドを Markdown / HTML ダッシュボード / JSON で出力（`--llm` で Gemini 総合診断も追記可能）。
    - `coach.stats`（`tonpuu-stats`）：Rating 推移・悪手率推移・カテゴリ別弱点プロファイルを試合順または日付軸（`--by-date`）の PNG グラフで出力。
-5. **ローカル自動レビュー受付サーバー (`server.py`) & ARM64/AMD64 対応 Docker**
+6. **ローカル自動レビュー受付サーバー (`server.py`) & ARM64/AMD64 対応 Docker**
    - `127.0.0.1:8765` で天鳳/6 JSON 牌譜を受け取り、Docker 上の `mjai-reviewer`（`akochan` または `Mortal`）→ Miai (`mikiri --outcome`) 自動集計 → Gemini コーチ注入までをバックグラウンドで自動実行します。
    - Python コア機能は **標準ライブラリのみ** で動作します（PNG グラフ描画の `coach.stats` / `coach.miai_stats` のみ任意で `matplotlib` を使用）。
 
@@ -45,6 +47,7 @@ tonpuu-ai-coach/
 │   ├── mikiri_runner.py       # Tenhou/6 -> MJAI 変換・mikiri-cli 実行・EV損/放銃危険度抽出
 │   ├── crosscheck.py          # Mortal × Miai 複数対局横断クロスチェック CLI
 │   ├── miai_stats.py          # Miai 時系列トラッキング・バックフィル・3段 PNG グラフ出力
+│   ├── dashboard.py           # 段位ポイント推移 × AI解析 インタラクティブ HTML ダッシュボード CLI
 │   ├── profile.py             # 複数対局 横断分析＆HTML ダッシュボード出力
 │   ├── stats.py               # Mortal / akochan 時系列悪手率・弱点分析・PNG グラフ出力
 │   ├── board_snapshot.py      # 天鳳 JSON からの厳密な盤面スナップショット復元
@@ -80,7 +83,7 @@ source .venv/bin/activate
 pip install -e ".[plot]"
 ```
 
-`pip install -e .` を行うと、`python3 -m coach.*` に加えて `tonpuu-coach` / `tonpuu-crosscheck` / `tonpuu-miai-stats` / `tonpuu-profile` / `tonpuu-stats` / `tonpuu-server` コマンドが利用できます。
+`pip install -e .` を行うと、`python3 -m coach.*` に加えて `tonpuu-coach` / `tonpuu-crosscheck` / `tonpuu-miai-stats` / `tonpuu-dashboard` / `tonpuu-profile` / `tonpuu-stats` / `tonpuu-server` コマンドが利用できます。
 
 ### 2. 既存の `mjai-reviewer` HTML レポートを Gemini で解説する（Docker 不要）
 
