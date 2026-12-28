@@ -1058,6 +1058,27 @@ class TestDashboardRegressions(unittest.TestCase):
         self.assertEqual(len(my_s0.melds), 1)
         self.assertEqual(my_s0.melds[0].kind, "a")
 
+        # Case C: batch verifier (coach.verify) passes cleanly on synthetic inbox
+        import json
+        import tempfile
+        from pathlib import Path
+        from coach.verify import verify_inbox
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inbox = Path(tmp)
+            (inbox / "sample_pon_chi.json").write_text(
+                json.dumps({"name": ["P0", "P1", "P2", "Hero"], "log": [klog_pon_chi]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (inbox / "sample_ankan.json").write_text(
+                json.dumps({"name": ["Hero", "P1", "P2", "P3"], "log": [klog_ankan]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            summary = verify_inbox(inbox, player_name="Hero")
+            self.assertTrue(summary.ok)
+            self.assertEqual(summary.games_checked, 2)
+            self.assertGreater(summary.decisions_checked, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

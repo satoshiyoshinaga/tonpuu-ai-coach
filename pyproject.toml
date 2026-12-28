@@ -23,6 +23,7 @@ tonpuu-crosscheck = "coach.crosscheck:main"
 tonpuu-miai-stats = "coach.miai_stats:main"
 tonpuu-dashboard = "coach.dashboard:main"
 tonpuu-server = "coach.server:main"
+tonpuu-verify = "coach.verify:main"
 
 [tool.setuptools.packages.find]
 include = ["coach*"]
