@@ -912,6 +912,78 @@ class TestDashboardRegressions(unittest.TestCase):
                 self.assertTrue(srv.CONFIG["coach_with_gemini"])
             srv.refresh_runtime_config()
 
+    def test_mikiri_dahai_turn_uses_viewer_turn_and_reconstructs_hand_accurately(self) -> None:
+        from coach.mikiri_runner import _reconstruct_viewer_hand, tenhou6_to_mjai_events
+
+        # East 2-1 where calls cause seat 0 (shimocha) to be on draw #5 while
+        # viewer (seat 3) has already completed turn #6 (drew 5p/cut 8p, drew 5s/cut 5s).
+        klog = [
+            [1, 1, 0],
+            [13000, 37000, 29000, 21000],
+            [12],
+            [],
+            [25, 33, 12, 31, 11, 44, 37, 24, 32, 43, 12, 18, 39],
+            [27, 22, 46, 19, 42],
+            [44, 43, 18, 60, 46],
+            [39, 42, 43, 13, 42, 17, 23, 17, 36, 33, 43, 21, 41],
+            [44, 34, "p434343", 21, "4242p42", 31],
+            [39, 36, 34, 33, 23, 60],
+            [13, 42, 38, 28, 28, 37, 41, 11, 38, 51, 14, 24, 45],
+            [13, 19, 22, 37, "c232224", 15, "2828p28"],
+            [41, 60, 45, 42, 11, 37, 37],
+            [23, 11, 16, 19, 46, 46, 14, 26, 36, 16, 43, 36, 21],
+            [29, 22, 36, 28, 25, 35, "4646p46"],
+            [60, 19, 11, 43, 28, 60, 14],
+            ["和了", [0, 0, 8000, -8000], [2, 3, 2, "30符4飜7700点"]],
+        ]
+        game_data = {
+            "name": ["P0", "P1", "P2", "Hero"],
+            "rule": {"aka51": 1, "aka52": 1, "aka53": 1},
+            "log": [klog],
+        }
+        events, metas = tenhou6_to_mjai_events(game_data, viewer_seat=3)
+
+        # Dealer (seat 1) first discard 9s occurs before viewer (seat 3) has drawn -> turn 0
+        first_dahai_meta = next(
+            m for e, m in zip(events, metas) if e.get("type") == "dahai" and e.get("actor") == 1
+        )
+        self.assertEqual(first_dahai_meta["turn"], 0)
+
+        # Shimocha (seat 0) discards F (發) after viewer completed turn 6 -> turn must be 6 (not 5)
+        f_dahai_meta = next(
+            m
+            for e, m in zip(events, metas)
+            if e.get("type") == "dahai" and e.get("actor") == 0 and e.get("pai") == "F"
+        )
+        self.assertEqual(f_dahai_meta["turn"], 6)
+
+        # 1) dahai trigger at turn 6: must reflect 5p draw / 8p discard and 5s draw / 5s discard
+        hand_at_f = _reconstruct_viewer_hand(klog, viewer_seat=3, target_turn=6, trigger_label="下家打 發")
+        self.assertEqual(
+            hand_at_f,
+            ["4m", "6m", "6m", "1p", "2p", "3p", "5p", "6p", "6s", "6s", "6s", "發", "發"],
+        )
+
+        # 2) dahai trigger at turn 0 (before viewer's first draw): initial 13-tile hand
+        hand_at_0 = _reconstruct_viewer_hand(klog, viewer_seat=3, target_turn=0, trigger_label="対面打 9s")
+        self.assertEqual(len(hand_at_0), 13)
+        self.assertIn("9m", hand_at_0)
+        self.assertIn("西", hand_at_0)
+
+        # 3) tsumo trigger at turn 5 (before drawing 5p): still has 6p 8p
+        hand_at_t5 = _reconstruct_viewer_hand(klog, viewer_seat=3, target_turn=5, trigger_label="自摸 5p")
+        self.assertEqual(
+            hand_at_t5,
+            ["4m", "6m", "6m", "1p", "2p", "3p", "6p", "8p", "6s", "6s", "6s", "發", "發"],
+        )
+
+        # 4) post-meld discard trigger at turn 7 (pon 發): 2x 發 consumed -> 11 concealed tiles
+        hand_at_meld = _reconstruct_viewer_hand(klog, viewer_seat=3, target_turn=7, trigger_label="pon 發")
+        self.assertEqual(
+            hand_at_meld,
+            ["4m", "6m", "6m", "1p", "2p", "3p", "5p", "6p", "6s", "6s", "6s"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

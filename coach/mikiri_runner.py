@@ -61,7 +61,7 @@ PHYSICAL_TILES_JA: list[str] = (
     + ["東", "南", "西", "北", "白", "發", "中", "赤5m", "赤5p", "赤5s"]
 )
 OPPONENT_LABELS_JA = ("下家", "対面", "上家")
-MIKIRI_CACHE_VERSION = 3
+MIKIRI_CACHE_VERSION = 4
 
 # Official mikiri_bot_scoring_v2 weights for 4-player bots (mikiri.json)
 BOT_WEIGHTS_4P: dict[str, tuple[int, int, int, int]] = {
@@ -397,7 +397,7 @@ def tenhou6_to_mjai_events(
                         "kyoku_id": kyoku_id,
                         "kyoku_num": kyoku_num,
                         "honba": honba,
-                        "turn": turn_count[turn],
+                        "turn": turn_count[viewer_seat],
                         "trigger_kind": "dahai",
                         "actor": turn,
                     },
@@ -839,17 +839,26 @@ def _format_end_status(klog: list, viewer_seat: int) -> str:
 def _reconstruct_viewer_hand(
     klog: list, viewer_seat: int, target_turn: int, trigger_label: str
 ) -> list[str]:
-    """Reconstruct viewer's 13-tile concealed hand (before trigger draw/discard)."""
+    """Reconstruct viewer's concealed hand right before the decision.
+
+    - tsumo trigger ("自摸 ..."): 13 - 3*melds tiles before the `target_turn`-th draw
+      (i.e. after `target_turn - 1` completed turns).
+    - dahai trigger ("下家打 ..." / "対面打 ..." / "上家打 ..."): 13 - 3*melds tiles
+      after `target_turn` completed viewer turns (0 before viewer's first draw).
+    - meld trigger ("pon ..." / "chi ..."): concealed tiles right after the call at
+      `target_turn` (i.e. after `target_turn - 1` completed turns plus consuming
+      the tiles used for the call).
+    """
     from .parser import tenhou_code_to_ja
 
     hand = [tenhou_code_to_ja(c) for c in klog[4 + viewer_seat * 3]]
     draws = list(klog[4 + viewer_seat * 3 + 1])
     discards = list(klog[4 + viewer_seat * 3 + 2])
     is_tsumo_trigger = "自摸" in trigger_label
+    is_dahai_trigger = (not is_tsumo_trigger) and ("打" in trigger_label)
+    is_meld_trigger = (not is_tsumo_trigger) and (not is_dahai_trigger)
 
-    # Step through viewer's previous completed turns (1 .. target_turn - 1)
-    # plus if trigger is another player's discard, also apply any prior turns
-    n_prev = max(0, target_turn - 1)
+    n_prev = max(0, target_turn) if is_dahai_trigger else max(0, target_turn - 1)
     d_i = 0
     x_i = 0
     completed = 0
@@ -891,6 +900,17 @@ def _reconstruct_viewer_hand(
             if disc_t and disc_t in hand:
                 hand.remove(disc_t)
         completed += 1
+
+    # For post-meld discard decisions (chi/pon), also consume the tiles used for the call.
+    if is_meld_trigger and d_i < len(draws) and isinstance(draws[d_i], str):
+        m = re.match(r"^(\d*)([cpm])(\d*)$", draws[d_i])
+        if m:
+            before = _split_pairs(m.group(1))
+            after = _split_pairs(m.group(3))
+            for c in before + after[1:]:
+                t = tenhou_code_to_ja(c)
+                if t in hand:
+                    hand.remove(t)
 
     # Sort hand cleanly (m -> p -> s -> honors)
     suit_order = {"m": 0, "p": 1, "s": 2}
