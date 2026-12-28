@@ -67,7 +67,10 @@
 tonpuu-ai-coach/
 ├── coach/                     # 解析・盤面復元・Miai統合・ダッシュボード・横断分析・Gemini連携
 │   ├── cli.py                 # 単発 HTML レポート → Miai ファクトパネル & デュアルビュー注入（任意で --with-gemini）
-│   ├── mikiri_runner.py       # Tenhou/6 -> MJAI 変換・mikiri-cli 実行・EV損/放銃危険度抽出
+│   ├── mjai_converter.py      # 純粋な Tenhou/6 -> MJAI 変換・実アクション推定・手牌復元
+│   ├── mikiri_runner.py       # mikiri-cli 実行・ディスクキャッシュ・並列実行
+│   ├── miai_adapter.py        # Miai 結果 -> GameReview 変換・Mortal クロスチェック突合
+│   ├── verify.py              # ローカル牌譜（inbox/*.json）一括整合性検証 CLI（tonpuu-verify）
 │   ├── miai_stats.py          # Miai 時系列トラッキング・バックフィル・3段 PNG グラフ出力
 │   ├── dashboard.py           # 段位ポイント推移 × AI解析 インタラクティブ HTML ダッシュボード CLI
 │   ├── crosscheck.py          # （オプション）Miai × Mortal 複数対局横断クロスチェック CLI
@@ -82,7 +85,9 @@ tonpuu-ai-coach/
 ├── docker/
 │   ├── akochan-reviewer/      # mjai-reviewer 単一 HTML レポート生成用ベース Dockerfile
 │   └── mortal-reviewer/       # （オプション）第2審判 Mortal v4 + mjai-reviewer Dockerfile
-├── docs/images/               # README 用サンプル出力画像（ダミーデータ生成）
+├── docs/
+│   ├── ARCHITECTURE.md        # 内部構成・モジュール依存関係・不変条件（AI・開発者向け1枚地図）
+│   └── images/                # README 用サンプル出力画像（ダミーデータ生成）
 ├── tests/                     # ユニットテスト & 回帰テストスイート
 ├── data/                      # ローカル作業領域（Git 管理外: inbox/, reports/）
 └── models/                    # Miai / 任意の Mortal モデル配置先（Git 管理外）
@@ -221,10 +226,13 @@ tonpuu-server --engine mortal --player "YourPlayerName" \
 
 ## テスト
 
-標準ライブラリの `unittest` のみで全テストを実行できます：
+標準ライブラリの `unittest` のみで全テストを実行できます（内部構成と不変条件は [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) を参照）：
 
 ```bash
 python3 -m unittest discover -s tests -v
+
+# 任意: 手元のローカル牌譜全体（inbox/*.json）に対する一括整合性検証
+python3 -m coach.verify --inbox /path/to/inbox --player "<PlayerName>"
 ```
 
 ---
