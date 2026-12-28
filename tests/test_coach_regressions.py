@@ -984,6 +984,80 @@ class TestDashboardRegressions(unittest.TestCase):
             ["4m", "6m", "6m", "1p", "2p", "3p", "5p", "6p", "6s", "6s", "6s"],
         )
 
+        # 5) board_snapshot at post-meld discard trigger must already include the called meld
+        from coach.board_snapshot import reconstruct_snapshot_from_klog
+
+        snap_meld = reconstruct_snapshot_from_klog(klog, player_seat=3, target_turn=7, trigger_label="pon 發")
+        self.assertIsNotNone(snap_meld)
+        assert snap_meld is not None
+        my_seat = next(s for s in snap_meld.seats if s.seat == 3)
+        self.assertEqual(len(my_seat.melds), 1)
+        self.assertEqual(my_seat.melds[0].kind, "p")
+
+    def test_pon_priority_over_chi_and_ankan_rinshan_hand_and_snapshot(self) -> None:
+        from coach.board_snapshot import reconstruct_snapshot_from_klog
+        from coach.mikiri_runner import _reconstruct_viewer_hand, tenhou6_to_mjai_events
+
+        # Case A: seat 1 discards 1m twice; seat 2 has chi 1m ('c111213') and seat 3 has pon 1m ('11p1111').
+        # Pon must take priority over chi on the first 1m discard.
+        klog_pon_chi = [
+            [1, 0, 0],
+            [25000, 25000, 25000, 25000],
+            [12],
+            [],
+            [16, 29, 24, 21, 45, 14, 38, 18, 11, 22, 33, 41, 42],
+            [27],
+            [43],
+            [39, 42, 43, 13, 42, 17, 23, 17, 36, 33, 43, 11, 11],
+            [41, 25],
+            [11, 11],
+            [45, 19, 12, 13, 24, 25, 26, 31, 32, 33, 41, 42, 43],
+            ["c111213"],
+            [45],
+            [14, 11, 11, 21, 22, 23, 31, 32, 33, 41, 42, 43, 44],
+            ["11p1111", 44],
+            [44, 60],
+            ["流局", [0, 0, 0, 0]],
+        ]
+        events, _ = tenhou6_to_mjai_events(
+            {"name": ["P0", "P1", "P2", "Hero"], "log": [klog_pon_chi]},
+            viewer_seat=3,
+        )
+        pon_idx = next(i for i, e in enumerate(events) if e.get("type") == "pon" and e.get("actor") == 3)
+        chi_idx = next(i for i, e in enumerate(events) if e.get("type") == "chi" and e.get("actor") == 2)
+        self.assertLess(pon_idx, chi_idx)
+
+        # Case B: ankan on turn 1 followed by rinshan draw 7m (17) at the same turn 1
+        klog_ankan = [
+            [0, 0, 0],
+            [25000, 25000, 25000, 25000],
+            [12],
+            [],
+            [45, 45, 45, 13, 51, 21, 22, 52, 26, 35, 36, 41, 19],
+            [45, 17],
+            ["454545a45", 19],
+            [11, 12, 13, 21, 22, 23, 31, 32, 33, 41, 42, 43, 44],
+            [14],
+            [60],
+            [11, 12, 13, 21, 22, 23, 31, 32, 33, 41, 42, 43, 44],
+            [15],
+            [60],
+            [11, 12, 13, 21, 22, 23, 31, 32, 33, 41, 42, 43, 44],
+            [16],
+            [60],
+            ["流局", [0, 0, 0, 0]],
+        ]
+        hand_rinshan = _reconstruct_viewer_hand(klog_ankan, viewer_seat=0, target_turn=1, trigger_label="自摸 7m")
+        self.assertEqual(len(hand_rinshan), 10)
+        self.assertNotIn("白", hand_rinshan)
+
+        snap_rinshan = reconstruct_snapshot_from_klog(klog_ankan, player_seat=0, target_turn=1, trigger_label="自摸 7m")
+        self.assertIsNotNone(snap_rinshan)
+        assert snap_rinshan is not None
+        my_s0 = next(s for s in snap_rinshan.seats if s.seat == 0)
+        self.assertEqual(len(my_s0.melds), 1)
+        self.assertEqual(my_s0.melds[0].kind, "a")
+
 
 if __name__ == "__main__":
     unittest.main()

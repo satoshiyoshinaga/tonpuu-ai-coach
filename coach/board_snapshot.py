@@ -198,7 +198,7 @@ class SnapshotReconstructor:
 
 
 def _extract_trigger_info(trigger_label: str, player_seat: int) -> tuple[str, int | None, str | None]:
-    """Return (mode, actor_seat, tile) where mode is 'tsumo' or 'call'."""
+    """Return (mode, actor_seat, tile) where mode is 'tsumo', 'call', or 'meld'."""
     t_match = re.search(r"(赤?[1-9][mps]|[東南西北白發中])", trigger_label)
     tile = t_match.group(1) if t_match else None
     if "自摸" in trigger_label or "ツモ" in trigger_label:
@@ -209,6 +209,9 @@ def _extract_trigger_info(trigger_label: str, player_seat: int) -> tuple[str, in
         return ("call", (player_seat + 2) % 4, tile)
     if "上家" in trigger_label:
         return ("call", (player_seat + 3) % 4, tile)
+    low = trigger_label.strip().lower()
+    if low.startswith(("pon", "chi", "daiminkan")) or any(k in trigger_label for k in ("ポン", "チー", "カン")):
+        return ("meld", player_seat, tile)
     return ("tsumo", player_seat, tile)
 
 
@@ -301,8 +304,11 @@ def _simulate_kyoku_to_moment(
             else:
                 own_turn_count += 1
             if trig_mode == "tsumo" and not is_call_draw and own_turn_count == target_turn:
-                return make_snapshot()
-            if own_turn_count == target_turn:
+                drawn_tile = tenhou_code_to_tile(int(t_val))
+                if trig_tile is None or drawn_tile == trig_tile:
+                    return make_snapshot()
+                best_fallback = make_snapshot()
+            elif trig_mode != "meld" and own_turn_count == target_turn:
                 best_fallback = make_snapshot()
 
         if is_call_draw:
@@ -310,6 +316,8 @@ def _simulate_kyoku_to_moment(
             if mtiles:
                 melds[cur].append(MeldInfo(kind=kind, tiles=mtiles, called_idx=called_idx))
             last_draw[cur] = None
+            if cur == player_seat and trig_mode == "meld" and own_turn_count == target_turn:
+                return make_snapshot()
             if kind == "m":
                 # Daiminkan reveals new dora after the rinshan discard (MahjongSoul / Tenhou rule)
                 pending_minkan += 1
@@ -389,32 +397,38 @@ def _simulate_kyoku_to_moment(
 
         # Check if this discard is the exact trigger for a call decision by player_seat
         if trig_mode == "call" and cur == trig_actor:
-            # Turn number for a call is typically the player's current turn count (or +1 if before player's draw)
             if abs(own_turn_count - target_turn) <= 1 and (
                 trig_tile is None or disc_tile == trig_tile or _normalize_tile(disc_tile) == _normalize_tile(trig_tile)
             ):
-                if own_turn_count == target_turn or (own_turn_count == target_turn - 1 and cur != player_seat):
+                if own_turn_count == target_turn:
                     return make_snapshot()
                 best_fallback = make_snapshot()
 
-        # Determine next seat: check if another player calls this discard
+        # Determine next seat: check if another player calls this discard (pon/kan before chi)
         next_seat = (cur + 1) % 4
-        for offset in (1, 2, 3):
-            cand = (cur + offset) % 4
-            if t_idx[cand] < len(tsumos[cand]) and isinstance(tsumos[cand][t_idx[cand]], str):
-                meld_s = tsumos[cand][t_idx[cand]]
-                _, _, from_rel, _ = _parse_meld_tiles(meld_s)
-                expected_from = (cand + from_rel) % 4 if from_rel is not None else None
-                called_t = _called_tile_from_meld_str(meld_s)
-                if expected_from == cur and (
-                    called_t is None
-                    or called_t == disc_tile
-                    or _normalize_tile(called_t) == _normalize_tile(disc_tile)
-                ):
-                    if rivers[cur]:
-                        rivers[cur][-1].called = True
-                    next_seat = cand
-                    break
+        matched_call = False
+        for kind_group in (("p", "m"), ("c",)):
+            for offset in (1, 2, 3):
+                cand = (cur + offset) % 4
+                if t_idx[cand] < len(tsumos[cand]) and isinstance(tsumos[cand][t_idx[cand]], str):
+                    meld_s = tsumos[cand][t_idx[cand]]
+                    if not any(ch in meld_s for ch in kind_group):
+                        continue
+                    _, _, from_rel, _ = _parse_meld_tiles(meld_s)
+                    expected_from = (cand + from_rel) % 4 if from_rel is not None else None
+                    called_t = _called_tile_from_meld_str(meld_s)
+                    if expected_from == cur and (
+                        called_t is None
+                        or called_t == disc_tile
+                        or _normalize_tile(called_t) == _normalize_tile(disc_tile)
+                    ):
+                        if rivers[cur]:
+                            rivers[cur][-1].called = True
+                        next_seat = cand
+                        matched_call = True
+                        break
+            if matched_call:
+                break
         cur = next_seat
 
     return best_fallback or make_snapshot()

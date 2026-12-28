@@ -241,36 +241,39 @@ def tenhou6_to_mjai_events(
                 pending_kan_dora -= 1
 
         while True:
-            # 1. Check if another seat calls (chi/pon/daiminkan) on the previous discard
+            # 1. Check if another seat calls (pon/daiminkan have priority over chi)
             called = False
             called_daiminkan = False
             if last_discard_actor is not None and last_discard_tile is not None:
-                for offset in (1, 2, 3):
-                    p = (last_discard_actor + offset) % 4
-                    if draw_idx[p] < len(draws[p]) and isinstance(draws[p][draw_idx[p]], str):
-                        s = draws[p][draw_idx[p]]
-                        if any(ch in s for ch in ("c", "p", "m")):
-                            meld_ev, expected_offset = _parse_call_from_draw(s, p, last_discard_actor)
-                            if meld_ev["pai"] != last_discard_tile or expected_offset != offset:
-                                continue
-                            draw_idx[p] += 1
-                            emit(
-                                meld_ev,
-                                {
-                                    "kyoku_id": kyoku_id,
-                                    "kyoku_num": kyoku_num,
-                                    "honba": honba,
-                                    "turn": turn_count[p] + 1,
-                                    "trigger_kind": "meld",
-                                    "actor": p,
-                                },
-                            )
-                            turn = p
-                            called = True
-                            if meld_ev["type"] == "daiminkan":
-                                called_daiminkan = True
-                                pending_kan_dora += 1
-                            break
+                for kind_group in (("p", "m"), ("c",)):
+                    for offset in (1, 2, 3):
+                        p = (last_discard_actor + offset) % 4
+                        if draw_idx[p] < len(draws[p]) and isinstance(draws[p][draw_idx[p]], str):
+                            s = draws[p][draw_idx[p]]
+                            if any(ch in s for ch in kind_group):
+                                meld_ev, expected_offset = _parse_call_from_draw(s, p, last_discard_actor)
+                                if meld_ev["pai"] != last_discard_tile or expected_offset != offset:
+                                    continue
+                                draw_idx[p] += 1
+                                emit(
+                                    meld_ev,
+                                    {
+                                        "kyoku_id": kyoku_id,
+                                        "kyoku_num": kyoku_num,
+                                        "honba": honba,
+                                        "turn": turn_count[p] + 1,
+                                        "trigger_kind": "meld",
+                                        "actor": p,
+                                    },
+                                )
+                                turn = p
+                                called = True
+                                if meld_ev["type"] == "daiminkan":
+                                    called_daiminkan = True
+                                    pending_kan_dora += 1
+                                break
+                    if called:
+                        break
 
             # 2. Normal tsumo (or rinshan tsumo after daiminkan)
             if called_daiminkan:
@@ -839,78 +842,81 @@ def _format_end_status(klog: list, viewer_seat: int) -> str:
 def _reconstruct_viewer_hand(
     klog: list, viewer_seat: int, target_turn: int, trigger_label: str
 ) -> list[str]:
-    """Reconstruct viewer's concealed hand right before the decision.
+    """Reconstruct viewer's concealed hand right before the decision using the
+    single canonical MJAI event stream from `tenhou6_to_mjai_events`.
 
-    - tsumo trigger ("自摸 ..."): 13 - 3*melds tiles before the `target_turn`-th draw
-      (i.e. after `target_turn - 1` completed turns).
-    - dahai trigger ("下家打 ..." / "対面打 ..." / "上家打 ..."): 13 - 3*melds tiles
-      after `target_turn` completed viewer turns (0 before viewer's first draw).
-    - meld trigger ("pon ..." / "chi ..."): concealed tiles right after the call at
-      `target_turn` (i.e. after `target_turn - 1` completed turns plus consuming
-      the tiles used for the call).
+    This guarantees 100% consistency with mikiri's own state machine across
+    normal draws, opponent discards, chi/pon post-meld discards, and
+    ankan/kakan/daiminkan rinshan draws.
     """
-    from .parser import tenhou_code_to_ja
-
-    hand = [tenhou_code_to_ja(c) for c in klog[4 + viewer_seat * 3]]
-    draws = list(klog[4 + viewer_seat * 3 + 1])
-    discards = list(klog[4 + viewer_seat * 3 + 2])
     is_tsumo_trigger = "自摸" in trigger_label
     is_dahai_trigger = (not is_tsumo_trigger) and ("打" in trigger_label)
     is_meld_trigger = (not is_tsumo_trigger) and (not is_dahai_trigger)
 
-    n_prev = max(0, target_turn) if is_dahai_trigger else max(0, target_turn - 1)
-    d_i = 0
-    x_i = 0
-    completed = 0
-    while completed < n_prev and d_i < len(draws):
-        dv = draws[d_i]
-        d_i += 1
-        last_drawn: str | None = None
-        if isinstance(dv, str):
-            # Remove consumed tiles from hand
-            m = re.match(r"^(\d*)([cpm])(\d*)$", dv)
-            if m:
-                before = _split_pairs(m.group(1))
-                after = _split_pairs(m.group(3))
-                for c in before + after[1:]:
-                    t = tenhou_code_to_ja(c)
-                    if t in hand:
-                        hand.remove(t)
-        else:
-            last_drawn = tenhou_code_to_ja(int(dv))
-            hand.append(last_drawn)
+    t_match = re.search(r"(赤?[1-9][mps]|[東南西北白發中])", trigger_label)
+    trig_tile = t_match.group(1) if t_match else None
+    trig_rel: int | None = None
+    if is_dahai_trigger:
+        if "下家" in trigger_label:
+            trig_rel = 1
+        elif "対面" in trigger_label:
+            trig_rel = 2
+        elif "上家" in trigger_label:
+            trig_rel = 3
 
-        if x_i < len(discards):
-            xv = discards[x_i]
-            x_i += 1
-            if isinstance(xv, str) and ("a" in xv or "k" in xv):
-                m = re.match(r"^(\d*)([ak])(\d*)$", xv)
-                if m:
-                    codes = _split_pairs(m.group(1)) + _split_pairs(m.group(3))
-                    rm_codes = codes if m.group(2) == "a" else codes[:1]
-                    for c in rm_codes:
-                        t = tenhou_code_to_ja(c)
-                        if t in hand:
-                            hand.remove(t)
-                continue
-            if xv == 0:
-                continue
-            code = int(xv[1:]) if (isinstance(xv, str) and xv.startswith("r")) else int(xv)
-            disc_t = last_drawn if code == 60 else tenhou_code_to_ja(code)
-            if disc_t and disc_t in hand:
-                hand.remove(disc_t)
-        completed += 1
+    events, metas = tenhou6_to_mjai_events({"log": [klog]}, viewer_seat=viewer_seat)
 
-    # For post-meld discard decisions (chi/pon), also consume the tiles used for the call.
-    if is_meld_trigger and d_i < len(draws) and isinstance(draws[d_i], str):
-        m = re.match(r"^(\d*)([cpm])(\d*)$", draws[d_i])
-        if m:
-            before = _split_pairs(m.group(1))
-            after = _split_pairs(m.group(3))
-            for c in before + after[1:]:
-                t = tenhou_code_to_ja(c)
-                if t in hand:
-                    hand.remove(t)
+    hand: list[str] = []
+    matched_hand: list[str] | None = None
+    fallback_hand: list[str] | None = None
+
+    for ev, meta in zip(events, metas):
+        et = ev.get("type")
+        if et == "start_kyoku":
+            hand = [mjai_tile_to_ja(t) for t in ev["tehais"][viewer_seat]]
+            continue
+
+        ev_turn = meta.get("turn")
+        ev_pai_ja = mjai_tile_to_ja(ev.get("pai"))
+
+        if et == "tsumo" and ev.get("actor") == viewer_seat:
+            if is_tsumo_trigger and ev_turn == target_turn:
+                if trig_tile is None or ev_pai_ja == trig_tile:
+                    matched_hand = list(hand)
+                    break
+                fallback_hand = list(hand)
+            hand.append(ev_pai_ja)
+        elif et == "dahai":
+            if ev.get("actor") == viewer_seat:
+                if ev_pai_ja in hand:
+                    hand.remove(ev_pai_ja)
+            elif is_dahai_trigger and ev_turn == target_turn:
+                rel = (int(ev.get("actor", 0)) - viewer_seat) % 4
+                if (trig_rel is None or rel == trig_rel) and (trig_tile is None or ev_pai_ja == trig_tile):
+                    matched_hand = list(hand)
+                    break
+                if fallback_hand is None:
+                    fallback_hand = list(hand)
+        elif et in ("chi", "pon", "daiminkan") and ev.get("actor") == viewer_seat:
+            for c in ev.get("consumed", []):
+                p = mjai_tile_to_ja(c)
+                if p in hand:
+                    hand.remove(p)
+            if is_meld_trigger and et in ("chi", "pon") and ev_turn == target_turn:
+                if trig_tile is None or ev_pai_ja == trig_tile:
+                    matched_hand = list(hand)
+                    break
+                fallback_hand = list(hand)
+        elif et == "ankan" and ev.get("actor") == viewer_seat:
+            for c in ev.get("consumed", []):
+                p = mjai_tile_to_ja(c)
+                if p in hand:
+                    hand.remove(p)
+        elif et == "kakan" and ev.get("actor") == viewer_seat:
+            if ev_pai_ja in hand:
+                hand.remove(ev_pai_ja)
+
+    result = matched_hand if matched_hand is not None else (fallback_hand if fallback_hand is not None else hand)
 
     # Sort hand cleanly (m -> p -> s -> honors)
     suit_order = {"m": 0, "p": 1, "s": 2}
@@ -925,8 +931,8 @@ def _reconstruct_viewer_hand(
             return (suit_order[core[1]], int(core[0]), 1 if is_red else 0)
         return (9, 0, 0)
 
-    hand.sort(key=_tile_sort_key)
-    return hand
+    result.sort(key=_tile_sort_key)
+    return result
 
 
 def build_miai_game_review(
