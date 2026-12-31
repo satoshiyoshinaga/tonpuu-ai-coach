@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import ipaddress
+import itertools
 import json
 import os
 import queue
@@ -57,8 +58,34 @@ SYNC_STATE: dict = {
     "games": [],
 }
 FAILED_REFS: set[str] = set()
-JOB_QUEUE: queue.Queue[dict] = queue.Queue()
+PRIORITY_INTERACTIVE = 10
+PRIORITY_BATCH = 20
+_QUEUE_SEQ = itertools.count()
+JOB_QUEUE: queue.PriorityQueue[tuple[int, int, dict]] = queue.PriorityQueue()
+COACH_QUEUE: queue.Queue[dict] = queue.Queue()
+_REF_LOCKS_GUARD = threading.Lock()
+_REF_LOCKS: dict[str, threading.Lock] = {}
+_SUMMARY_LOCK = threading.Lock()
 PROCESSED_REFS: set[str] = set()
+
+
+def _get_ref_lock(ref: str) -> threading.Lock:
+    with _REF_LOCKS_GUARD:
+        lock = _REF_LOCKS.get(ref)
+        if lock is None:
+            lock = threading.Lock()
+            _REF_LOCKS[ref] = lock
+        return lock
+
+
+def enqueue_job(job: dict) -> int:
+    """Enqueue a review/coach job, routing coach_only to the fast lane and prioritizing interactive jobs."""
+    if job.get("coach_only", False):
+        COACH_QUEUE.put(job)
+        return 0
+    priority = PRIORITY_BATCH if job.get("batch", False) else PRIORITY_INTERACTIVE
+    JOB_QUEUE.put((priority, next(_QUEUE_SEQ), job))
+    return priority
 
 DEFAULT_MORTAL_MODEL = PROJECT_ROOT / "models" / "mortal.pth"
 DEFAULT_GRP_MODEL = PROJECT_ROOT / "models" / "grp.pth"
@@ -324,29 +351,32 @@ def get_pending_tonpuu_uuids(limit: int) -> dict:
 
 
 def append_summary(entry: dict) -> None:
-    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    with SUMMARY_PATH.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with _SUMMARY_LOCK:
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        with SUMMARY_PATH.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def append_miai_summary(entry: dict) -> None:
-    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    with MIAI_SUMMARY_PATH.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with _SUMMARY_LOCK:
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        with MIAI_SUMMARY_PATH.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def _has_miai_summary_for_ref(ref: str) -> bool:
-    if not MIAI_SUMMARY_PATH.is_file():
+    with _SUMMARY_LOCK:
+        if not MIAI_SUMMARY_PATH.is_file():
+            return False
+        try:
+            for line in MIAI_SUMMARY_PATH.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                if json.loads(line).get("ref") == ref:
+                    return True
+        except Exception:
+            return False
         return False
-    try:
-        for line in MIAI_SUMMARY_PATH.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            if json.loads(line).get("ref") == ref:
-                return True
-    except Exception:
-        return False
-    return False
 
 
 def run_miai_analysis_for_game(
@@ -463,7 +493,7 @@ def requeue_unreviewed_inbox() -> int:
             continue
         seat = detect_seat(tenhou_log, CONFIG["player_name"])
         PROCESSED_REFS.add(sref)
-        JOB_QUEUE.put({"ref": sref, "seat": seat, "batch": True})
+        enqueue_job({"ref": sref, "seat": seat, "batch": True})
         queued += 1
     return queued
 
@@ -631,216 +661,269 @@ def update_point_ai_dashboard() -> Path | None:
         return None
 
 
-def worker_loop() -> None:
+def _process_coach_only_job(ref: str, seat: int) -> None:
+    engine = CONFIG["engine"]
+    json_path = INBOX_DIR / f"{ref}.json"
+    suffix = "_mortal" if engine == "mortal" else ""
+    html_path = REPORTS_DIR / f"{ref}{suffix}.html"
+    if not html_path.exists():
+        return
+
+    played_at = inject_game_metadata(html_path, json_path)
+    metrics = parse_report_metrics(html_path)
+    rating_str = f"{metrics['rating']:.3f}" if metrics["rating"] is not None else "N/A"
+    print(
+        f"[coach-worker] reuse existing report: {ref} (rating={rating_str})",
+        flush=True,
+    )
+    if CONFIG["enable_miai"] and json_path.is_file() and not _has_miai_summary_for_ref(ref):
+        try:
+            run_miai_analysis_for_game(
+                ref=ref,
+                json_path=json_path,
+                html_path=html_path,
+                played_at=played_at,
+                seat=seat,
+                is_batch=False,
+            )
+        except Exception as miai_exc:
+            print(f"[coach-worker] miai skipped/failed for {ref}: {miai_exc}", flush=True)
+    want_gemini = bool(CONFIG.get("coach_with_gemini", False))
+    if CONFIG["enable_coach"] and not has_gemini_coach(
+        html_path, require_gemini=want_gemini
+    ):
+        try:
+            from coach.cli import run_coach_on_report
+
+            print(
+                f"[coach-worker] running coach injection on cached report: {ref}",
+                flush=True,
+            )
+            run_coach_on_report(
+                html_path,
+                top_n=CONFIG["coach_top"],
+                s_threshold=CONFIG["coach_s_threshold"],
+                a_threshold=CONFIG["coach_min_loss"],
+                max_mistakes=CONFIG["coach_max_mistakes"],
+                inject_html=True,
+                enable_gemini=want_gemini,
+            )
+        except Exception as coach_exc:
+            print(f"[coach-worker] coach skipped/failed for {ref}: {coach_exc}", flush=True)
+    notify_macos(f"{engine}レポート表示", f"Rating: {rating_str} - {ref}")
+    if CONFIG["auto_open"] and html_path.exists():
+        subprocess.run(["open", str(html_path)], check=False)
+
+
+def coach_worker_loop() -> None:
     INBOX_DIR.mkdir(parents=True, exist_ok=True)
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
     while True:
-        job = JOB_QUEUE.get()
+        job = COACH_QUEUE.get()
         try:
             ref = job["ref"]
             seat = job["seat"]
-            is_batch = bool(job.get("batch", False))
-            coach_only = bool(job.get("coach_only", False))
-            engine = CONFIG["engine"]
-            json_path = INBOX_DIR / f"{ref}.json"
-            suffix = "_mortal" if engine == "mortal" else ""
-            html_path = REPORTS_DIR / f"{ref}{suffix}.html"
+            with _get_ref_lock(ref):
+                _process_coach_only_job(ref, seat)
+        except Exception as exc:
+            print(f"[coach-worker] unexpected error: {exc}", flush=True)
+        finally:
+            COACH_QUEUE.task_done()
 
-            if coach_only and html_path.exists():
-                played_at = inject_game_metadata(html_path, json_path)
-                metrics = parse_report_metrics(html_path)
-                rating_str = f"{metrics['rating']:.3f}" if metrics["rating"] is not None else "N/A"
-                print(
-                    f"[worker] reuse existing report: {ref} (rating={rating_str})",
-                    flush=True,
-                )
-                if CONFIG["enable_miai"] and json_path.is_file() and not _has_miai_summary_for_ref(ref):
-                    try:
-                        run_miai_analysis_for_game(
-                            ref=ref,
-                            json_path=json_path,
-                            html_path=html_path,
-                            played_at=played_at,
-                            seat=seat,
-                            is_batch=False,
-                        )
-                    except Exception as miai_exc:
-                        print(f"[worker] miai skipped/failed for {ref}: {miai_exc}", flush=True)
-                want_gemini = bool(CONFIG.get("coach_with_gemini", False))
-                if CONFIG["enable_coach"] and not has_gemini_coach(
-                    html_path, require_gemini=want_gemini
-                ):
-                    try:
-                        from coach.cli import run_coach_on_report
 
-                        print(f"[worker] running coach injection on cached report: {ref}", flush=True)
-                        run_coach_on_report(
-                            html_path,
-                            top_n=CONFIG["coach_top"],
-                            s_threshold=CONFIG["coach_s_threshold"],
-                            a_threshold=CONFIG["coach_min_loss"],
-                            max_mistakes=CONFIG["coach_max_mistakes"],
-                            inject_html=True,
-                            enable_gemini=want_gemini,
-                        )
-                    except Exception as coach_exc:
-                        print(f"[worker] coach skipped/failed for {ref}: {coach_exc}", flush=True)
-                notify_macos(f"{engine}レポート表示", f"Rating: {rating_str} - {ref}")
-                if CONFIG["auto_open"] and html_path.exists():
-                    subprocess.run(["open", str(html_path)], check=False)
-                continue
+def _process_review_job(job: dict) -> None:
+    ref = job["ref"]
+    seat = job["seat"]
+    is_batch = bool(job.get("batch", False))
+    coach_only = bool(job.get("coach_only", False))
+    engine = CONFIG["engine"]
+    json_path = INBOX_DIR / f"{ref}.json"
+    suffix = "_mortal" if engine == "mortal" else ""
+    html_path = REPORTS_DIR / f"{ref}{suffix}.html"
 
-            print(
-                f"[worker] start review ({engine}{', batch' if is_batch else ''}): {ref} (seat={seat})",
-                flush=True,
-            )
-            t0 = time.time()
-            if engine == "mortal":
-                mortal_model = Path(CONFIG["mortal_model"]).resolve()
-                grp_model = Path(CONFIG["grp_model"]).resolve()
-                # mjai-reviewer refuses tonpuu logs for `-e mortal`, so patch rule.disp temporarily
-                # while keeping all East 1-4 kyokus intact for our tonpuu-trained Mortal + GRP models.
-                out_dir = BASE_DIR / "out"
-                out_dir.mkdir(parents=True, exist_ok=True)
-                patched_json = out_dir / f"{ref}_mortal_in.json"
-                raw_log = json.loads(json_path.read_text(encoding="utf-8"))
-                orig_disp = ""
-                if isinstance(raw_log.get("rule"), dict) and isinstance(raw_log["rule"].get("disp"), str):
-                    orig_disp = raw_log["rule"]["disp"]
-                    raw_log["rule"]["disp"] = orig_disp.replace("東", "南")
-                patched_json.write_text(json.dumps(raw_log, ensure_ascii=False), encoding="utf-8")
-
-                cmd = [
-                    "docker", "run", "--rm",
-                    "-v", f"{BASE_DIR}:/work",
-                    "-v", f"{mortal_model}:/models/mortal.pth:ro",
-                    "-v", f"{grp_model}:/models/grp.pth:ro",
-                    CONFIG["mortal_image"],
-                    "-e", "mortal",
-                    "--mortal-exe", "/app/mortal/mortal",
-                    "--mortal-cfg", "/app/mortal/config.toml",
-                    "--no-open",
-                    "--show-rating",
-                    "--lang", "ja",
-                    "-i", f"/work/out/{patched_json.name}",
-                    "-a", str(seat),
-                    "-o", f"/work/reports/{html_path.name}",
-                ]
-            else:
-                patched_json = None
-                orig_disp = ""
-                cmd = [
-                    "docker", "run", "--rm",
-                    "-v", f"{DATA_DIR}:/work",
-                ]
-                if TACTICS_PATH.resolve() != (DATA_DIR / "tactics.json").resolve():
-                    cmd.extend(["-v", f"{TACTICS_PATH}:/work/tactics.json:ro"])
-                cmd.extend(
-                    [
-                        CONFIG["akochan_image"],
-                        "-e", "akochan",
-                        "--akochan-tactics", "/work/tactics.json",
-                        "--no-open",
-                        "--show-rating",
-                        "--lang", "ja",
-                        "-i", f"/work/inbox/{json_path.name}",
-                        "-a", str(seat),
-                        "-o", f"/work/reports/{html_path.name}",
-                    ]
-                )
-            proc = subprocess.run(cmd, capture_output=True, text=True)
-            if patched_json is not None and patched_json.exists():
-                patched_json.unlink(missing_ok=True)
-            if proc.returncode == 0 and engine == "mortal" and html_path.exists():
-                # Restore tonpuu display labels in generated HTML
-                html_text = html_path.read_text(encoding="utf-8")
-                html_text = html_text.replace("<dt>対局の長さ<dd>半荘", "<dt>対局の長さ<dd>東風")
-                if orig_disp and orig_disp != orig_disp.replace("東", "南"):
-                    html_text = html_text.replace(orig_disp.replace("東", "南"), orig_disp)
-                html_path.write_text(html_text, encoding="utf-8")
-            elapsed = time.time() - t0
-            combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-
-            if proc.returncode != 0:
-                print(f"[worker] FAILED {ref} ({engine}, {elapsed:.1f}s):\n{combined}", flush=True)
-                notify_macos(f"{engine}解析エラー", f"{ref} の解析に失敗しました")
-                continue
-
-            played_at = inject_game_metadata(html_path, json_path)
-            metrics = parse_report_metrics(html_path)
-            rating_val = metrics["rating"]
-            if rating_val is None:
-                fallback = parse_rating_from_log(combined)
-                if fallback is not None:
-                    rating_val = float(fallback)
-            rating_str = f"{rating_val:.3f}" if rating_val is not None else "N/A"
-            match_str = (
-                f", match={metrics['match_rate']:.1f}%"
-                if metrics["match_rate"] is not None
-                else ""
-            )
-            print(
-                f"[worker] DONE {ref} ({engine}) in {elapsed:.1f}s "
-                f"(rating={rating_str}{match_str}) -> {html_path}",
-                flush=True,
-            )
-
-            append_summary(
-                {
-                    "ref": ref,
-                    "played_at": played_at,
-                    "timestamp": int(time.time()),
-                    "engine": engine,
-                    "model": CONFIG["mortal_model"].name if engine == "mortal" else "akochan",
-                    "seat": seat,
-                    "rating": rating_val,
-                    "match_count": metrics["match_count"],
-                    "total_decisions": metrics["total_decisions"],
-                    "match_rate": metrics["match_rate"],
-                    "elapsed_sec": round(elapsed, 2),
-                    "batch": is_batch,
-                    "html": html_path.name,
-                }
-            )
-
-            if CONFIG["enable_miai"]:
+    with _get_ref_lock(ref):
+        if is_batch and html_path.exists():
+            if CONFIG["enable_miai"] and json_path.is_file() and not _has_miai_summary_for_ref(ref):
                 try:
+                    played_at = inject_game_metadata(html_path, json_path)
                     run_miai_analysis_for_game(
                         ref=ref,
                         json_path=json_path,
                         html_path=html_path,
                         played_at=played_at,
                         seat=seat,
-                        is_batch=is_batch,
+                        is_batch=True,
                     )
                 except Exception as miai_exc:
                     print(f"[worker] miai skipped/failed for {ref}: {miai_exc}", flush=True)
+            print(f"[worker] skip duplicate batch (already reviewed): {ref}", flush=True)
+            return
 
-            if CONFIG["enable_coach"] and not is_batch and html_path.exists():
-                try:
-                    from coach.cli import run_coach_on_report
+        if (coach_only or not is_batch) and html_path.exists():
+            _process_coach_only_job(ref, seat)
+            return
 
-                    run_coach_on_report(
-                        html_path,
-                        top_n=CONFIG["coach_top"],
-                        s_threshold=CONFIG["coach_s_threshold"],
-                        a_threshold=CONFIG["coach_min_loss"],
-                        max_mistakes=CONFIG["coach_max_mistakes"],
-                        inject_html=True,
-                        enable_gemini=bool(CONFIG.get("coach_with_gemini", False)),
-                    )
-                except Exception as coach_exc:
-                    print(f"[worker] coach skipped/failed for {ref}: {coach_exc}", flush=True)
+        print(
+            f"[worker] start review ({engine}{', batch' if is_batch else ''}): {ref} (seat={seat})",
+            flush=True,
+        )
+        t0 = time.time()
+        if engine == "mortal":
+            mortal_model = Path(CONFIG["mortal_model"]).resolve()
+            grp_model = Path(CONFIG["grp_model"]).resolve()
+            # mjai-reviewer refuses tonpuu logs for `-e mortal`, so patch rule.disp temporarily
+            # while keeping all East 1-4 kyokus intact for our tonpuu-trained Mortal + GRP models.
+            out_dir = BASE_DIR / "out"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            patched_json = out_dir / f"{ref}_mortal_in.json"
+            raw_log = json.loads(json_path.read_text(encoding="utf-8"))
+            orig_disp = ""
+            if isinstance(raw_log.get("rule"), dict) and isinstance(raw_log["rule"].get("disp"), str):
+                orig_disp = raw_log["rule"]["disp"]
+                raw_log["rule"]["disp"] = orig_disp.replace("東", "南")
+            patched_json.write_text(json.dumps(raw_log, ensure_ascii=False), encoding="utf-8")
 
-            if not is_batch:
-                notify_macos(f"{engine}解析完了", f"Rating: {rating_str} ({elapsed:.0f}秒) - {ref}")
+            cmd = [
+                "docker", "run", "--rm",
+                "-v", f"{BASE_DIR}:/work",
+                "-v", f"{mortal_model}:/models/mortal.pth:ro",
+                "-v", f"{grp_model}:/models/grp.pth:ro",
+                CONFIG["mortal_image"],
+                "-e", "mortal",
+                "--mortal-exe", "/app/mortal/mortal",
+                "--mortal-cfg", "/app/mortal/config.toml",
+                "--no-open",
+                "--show-rating",
+                "--lang", "ja",
+                "-i", f"/work/out/{patched_json.name}",
+                "-a", str(seat),
+                "-o", f"/work/reports/{html_path.name}",
+            ]
+        else:
+            patched_json = None
+            orig_disp = ""
+            cmd = [
+                "docker", "run", "--rm",
+                "-v", f"{DATA_DIR}:/work",
+            ]
+            if TACTICS_PATH.resolve() != (DATA_DIR / "tactics.json").resolve():
+                cmd.extend(["-v", f"{TACTICS_PATH}:/work/tactics.json:ro"])
+            cmd.extend(
+                [
+                    CONFIG["akochan_image"],
+                    "-e", "akochan",
+                    "--akochan-tactics", "/work/tactics.json",
+                    "--no-open",
+                    "--show-rating",
+                    "--lang", "ja",
+                    "-i", f"/work/inbox/{json_path.name}",
+                    "-a", str(seat),
+                    "-o", f"/work/reports/{html_path.name}",
+                ]
+            )
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if patched_json is not None and patched_json.exists():
+            patched_json.unlink(missing_ok=True)
+        if proc.returncode == 0 and engine == "mortal" and html_path.exists():
+            # Restore tonpuu display labels in generated HTML
+            html_text = html_path.read_text(encoding="utf-8")
+            html_text = html_text.replace("<dt>対局の長さ<dd>半荘", "<dt>対局の長さ<dd>東風")
+            if orig_disp and orig_disp != orig_disp.replace("東", "南"):
+                html_text = html_text.replace(orig_disp.replace("東", "南"), orig_disp)
+            html_path.write_text(html_text, encoding="utf-8")
+        elapsed = time.time() - t0
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
 
-            if CONFIG["auto_open"] and not is_batch and html_path.exists():
-                subprocess.run(["open", str(html_path)], check=False)
+        if proc.returncode != 0:
+            print(f"[worker] FAILED {ref} ({engine}, {elapsed:.1f}s):\n{combined}", flush=True)
+            notify_macos(f"{engine}解析エラー", f"{ref} の解析に失敗しました")
+            return
 
-            if CONFIG["auto_dashboard"] and (not is_batch or JOB_QUEUE.empty()):
-                update_point_ai_dashboard()
+        played_at = inject_game_metadata(html_path, json_path)
+        metrics = parse_report_metrics(html_path)
+        rating_val = metrics["rating"]
+        if rating_val is None:
+            fallback = parse_rating_from_log(combined)
+            if fallback is not None:
+                rating_val = float(fallback)
+        rating_str = f"{rating_val:.3f}" if rating_val is not None else "N/A"
+        match_str = (
+            f", match={metrics['match_rate']:.1f}%"
+            if metrics["match_rate"] is not None
+            else ""
+        )
+        print(
+            f"[worker] DONE {ref} ({engine}) in {elapsed:.1f}s "
+            f"(rating={rating_str}{match_str}) -> {html_path}",
+            flush=True,
+        )
+
+        append_summary(
+            {
+                "ref": ref,
+                "played_at": played_at,
+                "timestamp": int(time.time()),
+                "engine": engine,
+                "model": CONFIG["mortal_model"].name if engine == "mortal" else "akochan",
+                "seat": seat,
+                "rating": rating_val,
+                "match_count": metrics["match_count"],
+                "total_decisions": metrics["total_decisions"],
+                "match_rate": metrics["match_rate"],
+                "elapsed_sec": round(elapsed, 2),
+                "batch": is_batch,
+                "html": html_path.name,
+            }
+        )
+
+        if CONFIG["enable_miai"]:
+            try:
+                run_miai_analysis_for_game(
+                    ref=ref,
+                    json_path=json_path,
+                    html_path=html_path,
+                    played_at=played_at,
+                    seat=seat,
+                    is_batch=is_batch,
+                )
+            except Exception as miai_exc:
+                print(f"[worker] miai skipped/failed for {ref}: {miai_exc}", flush=True)
+
+        if CONFIG["enable_coach"] and not is_batch and html_path.exists():
+            try:
+                from coach.cli import run_coach_on_report
+
+                run_coach_on_report(
+                    html_path,
+                    top_n=CONFIG["coach_top"],
+                    s_threshold=CONFIG["coach_s_threshold"],
+                    a_threshold=CONFIG["coach_min_loss"],
+                    max_mistakes=CONFIG["coach_max_mistakes"],
+                    inject_html=True,
+                    enable_gemini=bool(CONFIG.get("coach_with_gemini", False)),
+                )
+            except Exception as coach_exc:
+                print(f"[worker] coach skipped/failed for {ref}: {coach_exc}", flush=True)
+
+        if not is_batch:
+            notify_macos(f"{engine}解析完了", f"Rating: {rating_str} ({elapsed:.0f}秒) - {ref}")
+
+        if CONFIG["auto_open"] and not is_batch and html_path.exists():
+            subprocess.run(["open", str(html_path)], check=False)
+
+    if CONFIG["auto_dashboard"] and (not is_batch or JOB_QUEUE.empty()):
+        update_point_ai_dashboard()
+
+
+def worker_loop() -> None:
+    INBOX_DIR.mkdir(parents=True, exist_ok=True)
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    while True:
+        _priority, _seq, job = JOB_QUEUE.get()
+        try:
+            _process_review_job(job)
         except Exception as exc:
             print(f"[worker] unexpected error: {exc}", flush=True)
         finally:
@@ -903,7 +986,17 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            self._send_json(200, {"status": "ok", "queue_size": JOB_QUEUE.qsize()})
+            analysis_q = JOB_QUEUE.qsize()
+            coach_q = COACH_QUEUE.qsize()
+            self._send_json(
+                200,
+                {
+                    "status": "ok",
+                    "queue_size": analysis_q + coach_q,
+                    "analysis_queue_size": analysis_q,
+                    "coach_queue_size": coach_q,
+                },
+            )
             return
         if parsed.path == "/pending-uuids":
             qs = parse_qs(parsed.query)
@@ -1029,21 +1122,34 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if html_exists and not is_batch:
             seat = detect_seat(tenhou_log, CONFIG["player_name"])
             PROCESSED_REFS.add(safe_ref)
-            JOB_QUEUE.put({"ref": safe_ref, "seat": seat, "batch": False, "coach_only": True})
-            print(f"[server] queued (cached report + coach/open): {safe_ref}", flush=True)
-            self._send_json(202, {"status": "queued", "ref": safe_ref, "seat": seat, "cached": True})
+            enqueue_job({"ref": safe_ref, "seat": seat, "batch": False, "coach_only": True})
+            print(f"[server] queued (fast-lane coach/open): {safe_ref}", flush=True)
+            self._send_json(
+                202,
+                {
+                    "status": "queued",
+                    "ref": safe_ref,
+                    "seat": seat,
+                    "cached": True,
+                    "fast_lane": True,
+                },
+            )
             return
 
         INBOX_DIR.mkdir(parents=True, exist_ok=True)
-        (INBOX_DIR / f"{safe_ref}.json").write_text(
+        json_dest = INBOX_DIR / f"{safe_ref}.json"
+        json_tmp = INBOX_DIR / f".{safe_ref}.json.tmp"
+        json_tmp.write_text(
             json.dumps(tenhou_log, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+        os.replace(json_tmp, json_dest)
 
         seat = detect_seat(tenhou_log, CONFIG["player_name"])
         PROCESSED_REFS.add(safe_ref)
-        JOB_QUEUE.put({"ref": safe_ref, "seat": seat, "batch": is_batch})
+        enqueue_job({"ref": safe_ref, "seat": seat, "batch": is_batch})
+        kind_label = "batch" if is_batch else "priority"
         print(
-            f"[server] queued{' (batch)' if is_batch else ''}: {safe_ref} (seat={seat})",
+            f"[server] queued ({kind_label}): {safe_ref} (seat={seat})",
             flush=True,
         )
         self._send_json(202, {"status": "queued", "ref": safe_ref, "seat": seat, "batch": is_batch})
@@ -1196,6 +1302,8 @@ def main(
 
     worker = threading.Thread(target=worker_loop, daemon=True)
     worker.start()
+    coach_worker = threading.Thread(target=coach_worker_loop, daemon=True)
+    coach_worker.start()
 
     server = ThreadingHTTPServer((args.host, args.port), ReviewHandler)
     print(

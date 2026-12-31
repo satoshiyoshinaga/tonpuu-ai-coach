@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import os
+import queue
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from coach import load_dotenv_defaults
+from coach import server as coach_server
 from coach.parser import parse_mjai_html
 from coach.server import (
     MAX_BODY_BYTES,
@@ -207,6 +211,193 @@ class TestDotenvAndParser(unittest.TestCase):
         self.assertEqual(m.player_action, "打 2m")
         self.assertEqual(m.ai_action, "打 赤5m")
         self.assertAlmostEqual(m.ev_loss, 2.3, places=4)
+
+
+class TestServerPriorityAndFastLane(unittest.TestCase):
+    def _isolated_server_patches(self, tmp_path: Path):
+        inbox_dir = tmp_path / "inbox"
+        reports_dir = tmp_path / "reports"
+        inbox_dir.mkdir(parents=True, exist_ok=True)
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        cfg = {
+            **coach_server.CONFIG,
+            "engine": "mortal",
+            "player_name": "Hero",
+            "auto_open": False,
+            "enable_coach": False,
+            "enable_miai": False,
+            "auto_dashboard": False,
+        }
+        return [
+            patch.object(coach_server, "INBOX_DIR", inbox_dir),
+            patch.object(coach_server, "REPORTS_DIR", reports_dir),
+            patch.object(coach_server, "BASE_DIR", tmp_path),
+            patch.object(coach_server, "DATA_DIR", tmp_path),
+            patch.object(coach_server, "JOB_QUEUE", queue.PriorityQueue()),
+            patch.object(coach_server, "COACH_QUEUE", queue.Queue()),
+            patch.object(coach_server, "_QUEUE_SEQ", itertools.count()),
+            patch.object(coach_server, "_REF_LOCKS", {}),
+            patch.object(coach_server, "CONFIG", cfg),
+            patch.object(coach_server, "PROCESSED_REFS", set()),
+        ]
+
+    def test_priority_queue_orders_interactive_before_batch_preserving_fifo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            patches = self._isolated_server_patches(Path(tmp))
+            with patches[4], patches[5], patches[6]:
+                coach_server.enqueue_job({"ref": "A", "seat": 0, "batch": True})
+                coach_server.enqueue_job({"ref": "B", "seat": 0, "batch": True})
+                coach_server.enqueue_job({"ref": "X", "seat": 0, "batch": False})
+                coach_server.enqueue_job({"ref": "C", "seat": 0, "batch": True})
+                coach_server.enqueue_job({"ref": "Y", "seat": 0, "batch": False})
+
+                order = []
+                while not coach_server.JOB_QUEUE.empty():
+                    _prio, _seq, job = coach_server.JOB_QUEUE.get_nowait()
+                    order.append(job["ref"])
+                self.assertEqual(order, ["X", "Y", "A", "B", "C"])
+
+    def test_cached_manual_review_routes_to_coach_fast_lane_and_health_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            patches = self._isolated_server_patches(tmp_path)
+            with (
+                patches[0],
+                patches[1],
+                patches[2],
+                patches[3],
+                patches[4],
+                patches[5],
+                patches[6],
+                patches[7],
+                patches[8],
+                patches[9],
+            ):
+                (coach_server.REPORTS_DIR / "game1_mortal.html").write_text(
+                    "<html><body>cached</body></html>", encoding="utf-8"
+                )
+                payload = json.dumps({"ref": "game1", "name": ["Hero", "B", "C", "D"]}).encode("utf-8")
+                req = (
+                    b"POST /review HTTP/1.1\r\n"
+                    b"Host: 127.0.0.1:8765\r\n"
+                    b"Content-Type: application/json\r\n"
+                    + f"Content-Length: {len(payload)}\r\n\r\n".encode("ascii")
+                    + payload
+                )
+                status, _, body = _invoke_handler(req)
+                self.assertEqual(status, 202)
+                data = json.loads(body.decode("utf-8"))
+                self.assertEqual(data["status"], "queued")
+                self.assertTrue(data["cached"])
+                self.assertTrue(data["fast_lane"])
+                self.assertEqual(coach_server.COACH_QUEUE.qsize(), 1)
+                self.assertEqual(coach_server.JOB_QUEUE.qsize(), 0)
+
+                health_req = b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:8765\r\n\r\n"
+                h_status, _, h_body = _invoke_handler(health_req)
+                self.assertEqual(h_status, 200)
+                h_data = json.loads(h_body.decode("utf-8"))
+                self.assertEqual(h_data["queue_size"], 1)
+                self.assertEqual(h_data["coach_queue_size"], 1)
+                self.assertEqual(h_data["analysis_queue_size"], 0)
+
+    def test_fast_lane_runs_without_waiting_for_other_ref_and_serializes_same_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            patches = self._isolated_server_patches(tmp_path)
+            with (
+                patches[0],
+                patches[1],
+                patches[2],
+                patches[3],
+                patches[4],
+                patches[5],
+                patches[6],
+                patches[7],
+                patches[8],
+                patches[9],
+                patch.object(coach_server, "notify_macos") as mock_notify,
+                patch.object(coach_server.subprocess, "run") as mock_run,
+            ):
+                (coach_server.REPORTS_DIR / "cached_game_mortal.html").write_text(
+                    "<html><body><dl><dt>rating<dd>95.0</dl></body></html>",
+                    encoding="utf-8",
+                )
+                (coach_server.REPORTS_DIR / "same_game_mortal.html").write_text(
+                    "<html><body><dl><dt>rating<dd>96.0</dl></body></html>",
+                    encoding="utf-8",
+                )
+
+                # Different ref lock held must not block fast-lane processing for cached_game
+                other_lock = coach_server._get_ref_lock("batch_other")
+                other_lock.acquire()
+                try:
+                    done_other = threading.Event()
+
+                    def _run_other() -> None:
+                        with coach_server._get_ref_lock("cached_game"):
+                            coach_server._process_coach_only_job("cached_game", 0)
+                        done_other.set()
+
+                    t_other = threading.Thread(target=_run_other)
+                    t_other.start()
+                    self.assertTrue(done_other.wait(timeout=2.0))
+                    t_other.join(timeout=2.0)
+                finally:
+                    other_lock.release()
+
+                # Same ref lock held must serialize execution until released
+                same_lock = coach_server._get_ref_lock("same_game")
+                same_lock.acquire()
+                started = threading.Event()
+                finished = threading.Event()
+
+                def _run_same() -> None:
+                    started.set()
+                    with coach_server._get_ref_lock("same_game"):
+                        coach_server._process_coach_only_job("same_game", 0)
+                    finished.set()
+
+                t_same = threading.Thread(target=_run_same)
+                t_same.start()
+                self.assertTrue(started.wait(timeout=1.0))
+                self.assertFalse(finished.wait(timeout=0.15))
+                same_lock.release()
+                self.assertTrue(finished.wait(timeout=2.0))
+                t_same.join(timeout=2.0)
+
+                self.assertEqual(mock_notify.call_count, 2)
+                mock_run.assert_not_called()
+
+    def test_process_review_job_skips_duplicate_batch_and_reuses_html_for_interactive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            patches = self._isolated_server_patches(tmp_path)
+            with (
+                patches[0],
+                patches[1],
+                patches[2],
+                patches[3],
+                patches[4],
+                patches[5],
+                patches[6],
+                patches[7],
+                patches[8],
+                patches[9],
+                patch.object(coach_server.subprocess, "run") as mock_run,
+            ):
+                (coach_server.REPORTS_DIR / "game2_mortal.html").write_text(
+                    "<html><body><dl><dt>rating<dd>91.2</dl></body></html>",
+                    encoding="utf-8",
+                )
+
+                coach_server._process_review_job({"ref": "game2", "seat": 0, "batch": True})
+                mock_run.assert_not_called()
+
+                with patch.object(coach_server, "_process_coach_only_job") as mock_coach:
+                    coach_server._process_review_job({"ref": "game2", "seat": 0, "batch": False})
+                    mock_coach.assert_called_once_with("game2", 0)
+                mock_run.assert_not_called()
 
 
 if __name__ == "__main__":
