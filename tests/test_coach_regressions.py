@@ -1137,6 +1137,78 @@ class TestDashboardRegressions(unittest.TestCase):
             server.CONFIG["sync_lookback_days"] = orig_lookback
             server.CONFIG["backfill_since_ts"] = orig_backfill
 
+    def test_portfolio_html_renders_miai_primary_scorecard_and_thresholds(self) -> None:
+        """portfolio_html renders Miai avg_pt_loss scorecard, push/fold, S+A, and review badges."""
+        import json
+        import tempfile
+        from pathlib import Path
+        from coach.portfolio import analyze_portfolio
+        from coach.portfolio_html import render_portfolio_html
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inbox = root / "inbox"
+            reports = root / "reports"
+            inbox.mkdir()
+            reports.mkdir()
+
+            miai_lines = []
+            for idx, avg_pt in enumerate((0.042, 0.054, 0.088, 0.049, 0.052, 0.061), start=1):
+                ref = f"27010{idx}-game000{idx}"
+                game = {
+                    "name": ["Hero", "P1", "P2", "P3"],
+                    "rule": {"disp": "玉の間東喰赤"},
+                    "sc": [32000, 22, 26000, 6, 22000, -8, 20000, -20],
+                    "log": [
+                        [
+                            [0, 0, 0],
+                            [25000, 25000, 25000, 25000],
+                            [11],
+                            [],
+                            [11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24],
+                            [25],
+                            [11],
+                            [], [], [], [], [], [], [], [], [],
+                            ["全員不聴"],
+                        ]
+                    ],
+                }
+                (inbox / f"{ref}.json").write_text(json.dumps(game), encoding="utf-8")
+                miai_lines.append(
+                    json.dumps(
+                        {
+                            "ref": ref,
+                            "bot": "C",
+                            "total_decisions": 80,
+                            "match_rate": 69.0,
+                            "s_count": 2 if avg_pt < 0.06 else 5,
+                            "a_count": 5,
+                            "sa_rate": 8.75 if avg_pt < 0.06 else 12.5,
+                            "total_pt_loss": round(avg_pt * 80, 4),
+                            "avg_pt_loss": avg_pt,
+                            "common_ng_count": 1 if avg_pt < 0.06 else 3,
+                        }
+                    )
+                )
+
+            (reports / "miai_summary.jsonl").write_text("\n".join(miai_lines) + "\n", encoding="utf-8")
+
+            pa = analyze_portfolio(inbox_dir=inbox, reports_dir=reports, player_name="Hero", last_n=30)
+            self.assertIsNotNone(pa.miai)
+            assert pa.miai is not None
+            self.assertEqual(pa.miai.games_analyzed, 6)
+            self.assertEqual(pa.miai.worst_games_count, 1)
+            self.assertIn("前半", pa.trend)
+            self.assertIn("後半", pa.trend)
+
+            html_out = render_portfolio_html(pa, reports_dir=reports, inbox_dir=inbox)
+            self.assertIn("Miai 一打平均pt損", html_out)
+            self.assertIn("対リーチ押し引きミス / 戦", html_out)
+            self.assertIn("Miai S+A 悪手率", html_out)
+            self.assertIn("両AI共通NG", html_out)
+            self.assertIn("要復習", html_out)
+            self.assertIn("合格 0.055", html_out)
+
 
 if __name__ == "__main__":
     unittest.main()

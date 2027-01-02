@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import statistics
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -87,6 +88,34 @@ class GameRecord:
     ako_entries: int = 0
     ako_mistakes: int = 0
     ako_evloss_sum: float = 0.0
+    miai_decisions: int = 0
+    miai_match_rate: float | None = None
+    miai_total_pt_loss: float | None = None
+    miai_avg_pt_loss: float | None = None
+    miai_s_count: int = 0
+    miai_a_count: int = 0
+    miai_sa_rate: float | None = None
+    miai_common_ng: int | None = None
+    riichi_def_mistakes: int = 0
+
+
+@dataclass
+class MiaiPortfolioSummary:
+    bot: str
+    games_analyzed: int
+    total_decisions: int
+    avg_pt_loss: float
+    median_pt_loss: float
+    avg_total_pt_loss: float
+    avg_s_per_game: float
+    sa_rate_pct: float
+    match_rate_pct: float
+    common_ng_total: int
+    common_ng_per_game: float
+    riichi_def_total: int
+    riichi_def_per_game: float
+    worst_games_count: int
+    worst_game_threshold: float = 0.080
 
 
 @dataclass
@@ -164,6 +193,10 @@ class CrossCheckItem:
     ako_ai_dealin: float | None
     player_shape: str = ""
     mortal_shape: str = ""
+    miai_verdict: str = ""
+    miai_action: str | None = None
+    miai_pt_loss: float | None = None
+    miai_actual_prob: float | None = None
 
 
 @dataclass
@@ -186,6 +219,8 @@ class PortfolioAnalysis:
     mortal_riichi_mistakes: list[CrossCheckItem]
     top_both_ng: list[CrossCheckItem]
     trend: dict[str, dict[str, float]] = field(default_factory=dict)
+    miai: MiaiPortfolioSummary | None = None
+    top_miai_common_ng: list[CrossCheckItem] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -457,18 +492,85 @@ def _make_item(
     )
 
 
+def _load_miai_summary_map(reports_dir: Path, bot: str = "C") -> dict[str, dict]:
+    path = reports_dir / "miai_summary.jsonl"
+    result: dict[str, dict] = {}
+    if not path.is_file():
+        return result
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            if rec.get("bot", bot) != bot:
+                continue
+            ref = str(rec.get("ref") or "")
+            if ref:
+                result[ref] = rec
+    except OSError:
+        return result
+    return result
+
+
+def _load_mikiri_cache_for_ref(reports_dir: Path, ref: str, bot: str = "C") -> dict | None:
+    cache_dir = reports_dir / "mikiri_cache"
+    if not cache_dir.is_dir():
+        return None
+    for suffix in (f"_{bot}_east_outcome.json", f"_{bot}_east.json"):
+        p = cache_dir / f"{ref}{suffix}"
+        if p.is_file():
+            try:
+                return json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                return None
+    return None
+
+
+def _attach_miai_to_item(
+    it: CrossCheckItem,
+    mm: MistakeEntry | None,
+    mikiri_cache: dict[str, dict | None],
+) -> CrossCheckItem:
+    if mm is None:
+        return it
+    mk = mikiri_cache.get(it.ref)
+    if not mk:
+        return it
+    from .crosscheck import _match_mikiri_decision, classify_agreement
+
+    dec = _match_mikiri_decision(mm, mk.get("decisions") or [])
+    if not dec:
+        return it
+    verdict = classify_agreement(mm, dec)
+    it.miai_verdict = verdict
+    it.miai_action = dec.get("top_action")
+    pt_loss = dec.get("pt_loss")
+    it.miai_pt_loss = round(float(pt_loss), 4) if pt_loss is not None else None
+    ap = dec.get("actual_prob")
+    it.miai_actual_prob = round(float(ap), 4) if ap is not None else None
+    return it
+
+
 def analyze_portfolio(
     inbox_dir: Path,
     reports_dir: Path,
     player_name: str = "",
     last_n: int | None = None,
     top_n: int = 10,
+    miai_bot: str = "C",
+    mortal_min_loss: float = 1.5,
 ) -> PortfolioAnalysis:
     json_paths = sorted(inbox_dir.glob("*.json"))
     if last_n is not None and last_n > 0:
         json_paths = json_paths[-last_n:]
 
     basic, records = _compute_basic_stats(json_paths, player_name)
+    miai_summary_map = _load_miai_summary_map(reports_dir, bot=miai_bot)
+    mikiri_cache_by_ref: dict[str, dict | None] = {}
 
     mortal_reviews: list[tuple[str, GameReview]] = []
     ako_reviews: list[tuple[str, GameReview]] = []
@@ -480,6 +582,7 @@ def analyze_portfolio(
         rec = records[ref]
         mp = reports_dir / f"{ref}_mortal.html"
         ap = reports_dir / f"{ref}.html"
+        mr: GameReview | None = None
         if mp.is_file():
             mr = parse_mjai_html(mp)
             mortal_reviews.append((ref, mr))
@@ -490,6 +593,12 @@ def analyze_portfolio(
             rec.mortal_entries = mr.total_entries
             rec.mortal_mistakes = len(mr.mistakes)
             rec.mortal_qloss_sum = round(sum(m.ev_loss for m in mr.mistakes), 3)
+            rec.riichi_def_mistakes = sum(
+                1
+                for m in mr.mistakes
+                if m.ev_loss >= mortal_min_loss
+                and categorize_mistake(m) == "対リーチ押し引き/安牌選択"
+            )
         if ap.is_file():
             ar = parse_mjai_html(ap)
             ako_reviews.append((ref, ar))
@@ -500,6 +609,58 @@ def analyze_portfolio(
             rec.ako_entries = ar.total_entries
             rec.ako_mistakes = len(ar.mistakes)
             rec.ako_evloss_sum = round(sum(m.ev_loss for m in ar.mistakes), 3)
+
+        mk = _load_mikiri_cache_for_ref(reports_dir, ref, bot=miai_bot)
+        mikiri_cache_by_ref[ref] = mk
+        ms = miai_summary_map.get(ref)
+        if ms:
+            dec_n = int(ms.get("total_decisions") or 0)
+            s_cnt = int(ms.get("s_count") or 0)
+            a_cnt = int(ms.get("a_count") or 0)
+            rec.miai_decisions = dec_n
+            rec.miai_match_rate = float(ms["match_rate"]) if ms.get("match_rate") is not None else None
+            rec.miai_total_pt_loss = float(ms["total_pt_loss"]) if ms.get("total_pt_loss") is not None else None
+            if ms.get("avg_pt_loss") is not None:
+                rec.miai_avg_pt_loss = float(ms["avg_pt_loss"])
+            elif rec.miai_total_pt_loss is not None and dec_n > 0:
+                rec.miai_avg_pt_loss = round(rec.miai_total_pt_loss / dec_n, 4)
+            rec.miai_s_count = s_cnt
+            rec.miai_a_count = a_cnt
+            if ms.get("sa_rate") is not None:
+                rec.miai_sa_rate = float(ms["sa_rate"])
+            elif dec_n > 0:
+                rec.miai_sa_rate = round((s_cnt + a_cnt) / dec_n * 100.0, 2)
+            if ms.get("common_ng_count") is not None:
+                rec.miai_common_ng = int(ms["common_ng_count"])
+        elif mk:
+            decs = mk.get("decisions") or []
+            dec_n = len(decs)
+            tot_pt = float(mk.get("total_pt_loss") or 0.0)
+            s_cnt = sum(1 for d in decs if not d.get("match") and float(d.get("pt_loss") or 0.0) >= 0.40)
+            a_cnt = sum(
+                1 for d in decs if not d.get("match") and 0.15 <= float(d.get("pt_loss") or 0.0) < 0.40
+            )
+            rec.miai_decisions = dec_n
+            rec.miai_match_rate = float(mk["match_rate"]) if mk.get("match_rate") is not None else None
+            rec.miai_total_pt_loss = round(tot_pt, 4)
+            rec.miai_avg_pt_loss = round(tot_pt / dec_n, 4) if dec_n > 0 else 0.0
+            rec.miai_s_count = s_cnt
+            rec.miai_a_count = a_cnt
+            rec.miai_sa_rate = round((s_cnt + a_cnt) / dec_n * 100.0, 2) if dec_n > 0 else 0.0
+
+        # Compute Miai x Mortal common NG from cache if not present in summary JSONL
+        if rec.miai_common_ng is None and mk and mr is not None:
+            from .crosscheck import _match_mikiri_decision, classify_agreement
+
+            mk_decs = mk.get("decisions") or []
+            cng = 0
+            for m_err in mr.mistakes:
+                if m_err.ev_loss < mortal_min_loss:
+                    continue
+                md = _match_mikiri_decision(m_err, mk_decs)
+                if md and classify_agreement(m_err, md) == "both_ng":
+                    cng += 1
+            rec.miai_common_ng = cng
 
     mortal_sum, mortal_map = _summarize_engine("Mortal (東風特化)", "Q", mortal_reviews)
     ako_sum, ako_map = _summarize_engine("akochan", "pt EV", ako_reviews)
@@ -513,18 +674,18 @@ def analyze_portfolio(
     exact_rec = sum(1 for k in both_keys if mortal_map[k].ai_action == ako_map[k].ai_action)
 
     top_mortal_mistakes = [
-        _make_item(k[0], mortal_map[k], ako_map.get(k))
+        _attach_miai_to_item(_make_item(k[0], mortal_map[k], ako_map.get(k)), mortal_map[k], mikiri_cache_by_ref)
         for k in sorted(m_keys, key=lambda k: -mortal_map[k].ev_loss)[:top_n]
     ]
     mortal_overcalls = [
-        _make_item(k[0], mortal_map[k], ako_map.get(k))
+        _attach_miai_to_item(_make_item(k[0], mortal_map[k], ako_map.get(k)), mortal_map[k], mikiri_cache_by_ref)
         for k in sorted(
             (k for k in m_keys if categorize_mistake(mortal_map[k]) == "鳴きすぎ(AIはスルー)"),
             key=lambda k: -mortal_map[k].ev_loss,
         )
     ]
     mortal_riichi_mistakes = [
-        _make_item(k[0], mortal_map[k], ako_map.get(k))
+        _attach_miai_to_item(_make_item(k[0], mortal_map[k], ako_map.get(k)), mortal_map[k], mikiri_cache_by_ref)
         for k in sorted(
             (
                 k
@@ -535,27 +696,90 @@ def analyze_portfolio(
         )
     ]
     top_both = [
-        _make_item(k[0], mortal_map[k], ako_map[k])
+        _attach_miai_to_item(_make_item(k[0], mortal_map[k], ako_map[k]), mortal_map[k], mikiri_cache_by_ref)
         for k in sorted(both_keys, key=lambda k: -mortal_map[k].ev_loss)[:top_n]
     ]
 
+    # Top Miai x Mortal common NG items sorted by Miai pt_loss descending
+    from .crosscheck import _match_mikiri_decision, classify_agreement
+
+    miai_common_items: list[CrossCheckItem] = []
+    for k in m_keys:
+        mm = mortal_map[k]
+        if mm.ev_loss < mortal_min_loss:
+            continue
+        mk = mikiri_cache_by_ref.get(k[0])
+        if not mk:
+            continue
+        md = _match_mikiri_decision(mm, mk.get("decisions") or [])
+        if md and classify_agreement(mm, md) == "both_ng":
+            it = _attach_miai_to_item(_make_item(k[0], mm, ako_map.get(k)), mm, mikiri_cache_by_ref)
+            miai_common_items.append(it)
+    miai_common_items.sort(
+        key=lambda x: (x.miai_pt_loss if x.miai_pt_loss is not None else -1.0, x.mortal_loss or 0.0),
+        reverse=True,
+    )
+    top_miai_common_ng = miai_common_items[:top_n]
+
     ordered_games = [records[f.stem] for f in json_paths if f.stem in records]
 
-    # Simple first-half vs second-half trend when >= 6 games have Mortal results
+    # Aggregate Miai portfolio summary
+    miai_games = [g for g in ordered_games if g.miai_avg_pt_loss is not None]
+    miai_summary: MiaiPortfolioSummary | None = None
+    if miai_games:
+        n_m = len(miai_games)
+        avg_pts = [g.miai_avg_pt_loss for g in miai_games if g.miai_avg_pt_loss is not None]
+        tot_pts = [g.miai_total_pt_loss for g in miai_games if g.miai_total_pt_loss is not None]
+        match_rs = [g.miai_match_rate for g in miai_games if g.miai_match_rate is not None]
+        sa_rs = [g.miai_sa_rate for g in miai_games if g.miai_sa_rate is not None]
+        cng_vals = [g.miai_common_ng for g in miai_games if g.miai_common_ng is not None]
+        rd_total = sum(g.riichi_def_mistakes for g in ordered_games)
+        n_mortal_g = max(1, sum(1 for g in ordered_games if g.mortal_entries > 0))
+        miai_summary = MiaiPortfolioSummary(
+            bot=miai_bot,
+            games_analyzed=n_m,
+            total_decisions=sum(g.miai_decisions for g in miai_games),
+            avg_pt_loss=round(sum(avg_pts) / len(avg_pts), 4),
+            median_pt_loss=round(statistics.median(avg_pts), 4),
+            avg_total_pt_loss=round(sum(tot_pts) / len(tot_pts), 2) if tot_pts else 0.0,
+            avg_s_per_game=round(sum(g.miai_s_count for g in miai_games) / n_m, 2),
+            sa_rate_pct=round(sum(sa_rs) / len(sa_rs), 2) if sa_rs else 0.0,
+            match_rate_pct=round(sum(match_rs) / len(match_rs), 2) if match_rs else 0.0,
+            common_ng_total=sum(cng_vals),
+            common_ng_per_game=round(sum(cng_vals) / len(cng_vals), 2) if cng_vals else 0.0,
+            riichi_def_total=rd_total,
+            riichi_def_per_game=round(rd_total / n_mortal_g, 2),
+            worst_games_count=sum(1 for x in avg_pts if x >= 0.080),
+        )
+
+    # Simple first-half vs second-half trend when >= 6 games have results
     trend: dict[str, dict[str, float]] = {}
-    mortal_games = [g for g in ordered_games if g.mortal_entries > 0]
-    if len(mortal_games) >= 6:
-        mid = len(mortal_games) // 2
-        for label, grp in (("前半", mortal_games[:mid]), ("後半", mortal_games[mid:])):
+    trend_games = [g for g in ordered_games if g.miai_avg_pt_loss is not None or g.mortal_entries > 0]
+    if len(trend_games) >= 6:
+        mid = len(trend_games) // 2
+        for label, grp in (("前半", trend_games[:mid]), ("後半", trend_games[mid:])):
             tot_e = sum(g.mortal_entries for g in grp)
             tot_m = sum(g.mortal_mistakes for g in grp)
             rats = [g.mortal_rating for g in grp if g.mortal_rating is not None]
-            trend[label] = {
+            m_pts = [g.miai_avg_pt_loss for g in grp if g.miai_avg_pt_loss is not None]
+            m_sas = [g.miai_sa_rate for g in grp if g.miai_sa_rate is not None]
+            m_s = [g.miai_s_count for g in grp if g.miai_avg_pt_loss is not None]
+            m_cng = [g.miai_common_ng for g in grp if g.miai_common_ng is not None]
+            entry: dict[str, float] = {
                 "games": float(len(grp)),
                 "avg_rank": round(sum(g.rank for g in grp) / len(grp), 2),
                 "mortal_match_rate": round((1 - tot_m / tot_e) * 100, 1) if tot_e else 0.0,
                 "mortal_avg_rating": round(sum(rats) / len(rats), 2) if rats else 0.0,
+                "riichi_def_per_game": round(sum(g.riichi_def_mistakes for g in grp) / len(grp), 2),
             }
+            if m_pts:
+                entry["miai_avg_pt_loss"] = round(sum(m_pts) / len(m_pts), 4)
+                entry["miai_s_per_game"] = round(sum(m_s) / len(m_s), 2)
+            if m_sas:
+                entry["miai_sa_rate"] = round(sum(m_sas) / len(m_sas), 2)
+            if m_cng:
+                entry["common_ng_per_game"] = round(sum(m_cng) / len(m_cng), 2)
+            trend[label] = entry
 
     return PortfolioAnalysis(
         generated_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -576,6 +800,8 @@ def analyze_portfolio(
         mortal_riichi_mistakes=mortal_riichi_mistakes,
         top_both_ng=top_both,
         trend=trend,
+        miai=miai_summary,
+        top_miai_common_ng=top_miai_common_ng,
     )
 
 

@@ -83,7 +83,13 @@ def main(argv: list[str] | None = None) -> int:
         default=os.environ.get("TARGET_PLAYER_NAME", ""),
         help="対象プレイヤー名（環境変数 TARGET_PLAYER_NAME でも指定可）",
     )
-    parser.add_argument("--last", type=int, default=None, help="直近N試合のみを対象にする（省略時は全試合）")
+    parser.add_argument(
+        "--last",
+        type=int,
+        default=30,
+        help="直近N試合のみを対象にする（デフォルト: 30、0または--allで全試合）",
+    )
+    parser.add_argument("--all", action="store_true", help="全試合を対象にする（--last を無視）")
     parser.add_argument("--top", type=int, default=10, help="ワースト局面の出力件数（デフォルト: 10）")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Markdownレポート出力先")
     parser.add_argument("--html-out", type=Path, default=DEFAULT_HTML_OUT, help="HTMLダッシュボード出力先")
@@ -93,11 +99,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default=None, help=f"--llm 時の Gemini モデル名（デフォルト: {DEFAULT_MODEL}）")
     args = parser.parse_args(argv)
 
+    effective_last = None if (args.all or not args.last or args.last <= 0) else args.last
     pa = analyze_portfolio(
         inbox_dir=args.inbox,
         reports_dir=args.reports,
         player_name=args.player,
-        last_n=args.last,
+        last_n=effective_last,
         top_n=args.top,
     )
 
@@ -132,19 +139,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[profile] saved JSON data -> {args.json_out}", flush=True)
 
     # Concise terminal summary
+    mi_str = (
+        f"Miai {pa.miai.avg_pt_loss:.4f}pt/打 (S+A {pa.miai.sa_rate_pct:.1f}%, S {pa.miai.avg_s_per_game:.2f}/戦, "
+        f"押引 {pa.miai.riichi_def_per_game:.2f}/戦, 共通NG {pa.miai.common_ng_total}件)"
+        if pa.miai
+        else "Miai N/A"
+    )
     m_str = (
         f"Mortal {pa.mortal.match_rate_pct:.1f}% (rating {pa.mortal.avg_rating})"
         if pa.mortal
         else "Mortal N/A"
     )
-    a_str = (
-        f"akochan {pa.akochan.match_rate_pct:.1f}% (rating {pa.akochan.avg_rating})"
-        if pa.akochan
-        else "akochan N/A"
-    )
     print(
         f"[profile] {pa.basic.games}試合 ({pa.basic.kyokus}局) | 平均着順 {pa.basic.avg_rank:.2f} | "
-        f"{m_str} | {a_str} | 両AI共通NG={pa.both_ng_count}件 (推奨手完全一致={pa.both_ng_exact_rec_count}件)",
+        f"{mi_str} | {m_str}",
         flush=True,
     )
     return 0

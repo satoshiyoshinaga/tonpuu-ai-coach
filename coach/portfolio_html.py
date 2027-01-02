@@ -190,6 +190,108 @@ def _build_bar_rows(
     return "\n".join(rows)
 
 
+def _miai_pt_status(avg_pt: float) -> tuple[str, str, str]:
+    """Return (grade_cls, short_label, badge_text) calibrated for East-only Miai C."""
+    if avg_pt <= 0.050:
+        return "gc-grade-S", "絶好調 (≤0.050)", "◎"
+    if avg_pt <= 0.055:
+        return "gc-grade-A", "合格ライン (≤0.055)", "○"
+    if avg_pt <= 0.060:
+        return "gc-grade-B", "標準圏 (0.055–0.060)", "△"
+    return "gc-grade-D", "黄信号 (>0.060)", "!"
+
+
+def _build_miai_pt_svg(games: list[GameRecord]) -> str:
+    pts = [(i, g) for i, g in enumerate(games) if g.miai_avg_pt_loss is not None]
+    if len(pts) < 2:
+        return ""
+    w, h = 680, 175
+    pad_l, pad_r, pad_t, pad_b = 44, 62, 18, 26
+    vals = [g.miai_avg_pt_loss for _, g in pts if g.miai_avg_pt_loss is not None]
+    ymin = 0.0
+    ymax = max(0.095, min(0.20, max(vals) + 0.01))
+
+    def sx(idx: int) -> float:
+        return pad_l + (idx / max(1, len(games) - 1)) * (w - pad_l - pad_r)
+
+    def sy(val: float) -> float:
+        clamped = min(ymax, max(ymin, val))
+        return pad_t + (1.0 - (clamped - ymin) / (ymax - ymin)) * (h - pad_t - pad_b)
+
+    # Reference threshold lines
+    guides = []
+    for lv, color, lbl, dash in (
+        (0.055, "#059669", "合格 0.055", "4,3"),
+        (0.060, "#d97706", "警戒 0.060", "4,3"),
+        (0.080, "#dc2626", "復習 0.080", "2,3"),
+    ):
+        if ymin <= lv <= ymax:
+            y = sy(lv)
+            guides.append(
+                f'<line x1="{pad_l}" y1="{y:.1f}" x2="{w - pad_r}" y2="{y:.1f}" '
+                f'stroke="{color}" stroke-width="1.2" stroke-dasharray="{dash}" opacity="0.85" />'
+                f'<text x="{w - pad_r + 4}" y="{y + 3.5:.1f}" font-size="9.5" font-weight="700" fill="{color}">{lbl}</text>'
+            )
+
+    # Y-axis ticks
+    ticks = []
+    for tick in (0.00, 0.03, 0.06, 0.09, 0.12, 0.15):
+        if ymin <= tick <= ymax:
+            y = sy(tick)
+            ticks.append(
+                f'<line x1="{pad_l}" y1="{y:.1f}" x2="{w - pad_r}" y2="{y:.1f}" stroke="#e2e8f0" stroke-width="0.8" />'
+                f'<text x="{pad_l - 6}" y="{y + 3.5:.1f}" text-anchor="end" font-size="9.5" fill="#64748b">{tick:.2f}</text>'
+            )
+
+    # Raw polyline + 5-game moving average polyline
+    raw_poly = " ".join(
+        f"{sx(i):.1f},{sy(g.miai_avg_pt_loss):.1f}"
+        for i, g in pts
+        if g.miai_avg_pt_loss is not None
+    )
+    ma_points = []
+    win = 5
+    for k in range(len(pts)):
+        sub = [pts[j][1].miai_avg_pt_loss for j in range(max(0, k - win + 1), k + 1)]
+        sub_f = [v for v in sub if v is not None]
+        if sub_f:
+            ma_val = sum(sub_f) / len(sub_f)
+            ma_points.append(f"{sx(pts[k][0]):.1f},{sy(ma_val):.1f}")
+    ma_poly = " ".join(ma_points)
+
+    circles = []
+    for i, g in pts:
+        assert g.miai_avg_pt_loss is not None
+        cx, cy = sx(i), sy(g.miai_avg_pt_loss)
+        if g.miai_avg_pt_loss >= 0.080:
+            color = "#dc2626"
+        elif g.miai_avg_pt_loss < 0.050:
+            color = "#059669"
+        else:
+            color = "#2563eb"
+        date_short = g.ref[:6]
+        circles.append(
+            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4.2" fill="{color}" stroke="#fff" stroke-width="1.3">'
+            f'<title>{_esc(g.ref)}: Miai {g.miai_avg_pt_loss:.4f}pt/打 ({g.rank}着 / S={g.miai_s_count} / 押引ミス={g.riichi_def_mistakes})</title></circle>'
+        )
+        if i == 0 or i == len(games) - 1 or i % max(1, len(games) // 6) == 0:
+            circles.append(
+                f'<text x="{cx:.1f}" y="{h - 6}" text-anchor="middle" font-size="9.5" fill="#64748b">{_esc(date_short)}</text>'
+            )
+
+    return (
+        f'<div class="chart-wrap">'
+        f'<div class="chart-title">Miai 一打平均 pt 損 推移（古い順 → 最新 ／ 青太線=5戦移動平均・低いほど良好）</div>'
+        f'<svg viewBox="0 0 {w} {h}" class="spark-svg">'
+        f'{"".join(ticks)}'
+        f'{"".join(guides)}'
+        f'<polyline fill="none" stroke="#94a3b8" stroke-width="1.4" opacity="0.7" points="{raw_poly}" />'
+        f'<polyline fill="none" stroke="#2563eb" stroke-width="2.6" points="{ma_poly}" />'
+        f'{"".join(circles)}'
+        f'</svg></div>'
+    )
+
+
 def _build_rating_svg(games: list[GameRecord]) -> str:
     pts = [(i, g) for i, g in enumerate(games) if g.mortal_rating is not None]
     if len(pts) < 2:
@@ -482,15 +584,36 @@ def _render_mistake_cards(
         )
         board_html = _render_table_and_hand(it, snap, has_sprites=has_sprites)
 
+        miai_badge = ""
+        miai_note = ""
+        if it.miai_verdict:
+            vmap = {
+                "both_ng": ("verdict-both", "🔴 両AI共通NG"),
+                "diff_rec": ("verdict-diff", "🟡 両AI別案"),
+                "miai_ok": ("verdict-ok", "🟢 Miai実戦支持"),
+            }
+            vcls, vlbl = vmap.get(it.miai_verdict, ("", it.miai_verdict))
+            miai_badge = f'<span class="verdict-badge {vcls}">{vlbl}</span>'
+            pt_s = f"pt損 {it.miai_pt_loss:.3f}" if it.miai_pt_loss is not None else ""
+            act_s = f"Miai推奨: <strong>{_esc(it.miai_action)}</strong>" if it.miai_action else ""
+            ap_s = f"実戦支持率 {it.miai_actual_prob * 100:.1f}%" if it.miai_actual_prob is not None else ""
+            parts_m = [p for p in (act_s, pt_s, ap_s) if p]
+            if parts_m:
+                miai_note = f'<div class="m-sub">Miai C: {" / ".join(parts_m)}</div>'
+
+        loss_header = f'Q損 <strong>{loss_str}</strong>'
+        if it.miai_pt_loss is not None:
+            loss_header = f'Miai pt損 <strong>{it.miai_pt_loss:.3f}</strong> <span class="muted">(Mortal Q損 {loss_str})</span>'
+
         cards.append(
             f'<div class="mistake-card mc-{sev}">'
             f'  <div class="mc-head">'
-            f'    <div>{_sev_badge(loss)}<strong>{prefix}{idx}</strong> '
+            f'    <div>{_sev_badge(loss)}{miai_badge}<strong>{prefix}{idx}</strong> '
             f'      <span class="cat-pill">{_esc(it.category)}</span> '
             f'      <a href="{_esc(it.ref)}_mortal.html" class="game-link">{_esc(it.ref[:15])}…</a> '
             f'      {_esc(it.kyoku_label)} {_esc(it.turn_label)}'
             f'    </div>'
-            f'    <div class="mc-loss">Q損 <strong>{loss_str}</strong></div>'
+            f'    <div class="mc-loss">{loss_header}</div>'
             f'  </div>'
             f'  <div class="mc-meta">'
             f'    {it.player_rank}着 {_esc(it.player_wind)}家 ({score_str}) / ドラ: {dora_html} / 局内リーチ: {_esc(riichi_str)} / 結果: {_esc(it.end_status)}'
@@ -501,6 +624,7 @@ def _render_mistake_cards(
             f'    <span class="act-arrow">→</span>'
             f'    <span class="act-ai">Mortal: {_render_action_with_tile(it.mortal_action, has_sprites)}</span>'
             f'  </div>'
+            f'  {miai_note}'
             f'  {shape_note}'
             f'  {ako_note}'
             f'</div>'
@@ -533,25 +657,101 @@ def render_portfolio_html(
 
     # Count S/A from top items & categories
     s_in_top = sum(1 for x in pa.top_mortal_mistakes if (x.mortal_loss or 0.0) >= DEFAULT_S_THRESHOLD)
+    mi = pa.miai
 
-    # Trend cards
-    trend_html = ""
-    if pa.trend and "first_half" in pa.trend and "second_half" in pa.trend:
-        fh, sh = pa.trend["first_half"], pa.trend["second_half"]
-        mr_diff = sh["mortal_match_rate"] - fh["mortal_match_rate"]
-        rt_diff = sh["mortal_avg_rating"] - fh["mortal_avg_rating"]
-        trend_html = (
-            f'<div class="trend-grid">'
-            f'  <div class="trend-box">'
-            f'    <div class="muted">前半 ({int(fh["games"])}戦)</div>'
-            f'    <div>Rating <strong>{fh["mortal_avg_rating"]:.2f}</strong> / 一致率 <strong>{fh["mortal_match_rate"]:.1f}%</strong> / 平均着順 {fh["avg_rank"]:.2f}</div>'
+    # Scorecard HTML (Miai C primary when available, Mortal fallback otherwise)
+    if mi is not None:
+        m_grade_cls, m_status_lbl, m_badge_char = _miai_pt_status(mi.avg_pt_loss)
+        rd_cls = "kpi-bad" if mi.riichi_def_per_game > 0.70 else ("kpi-good" if mi.riichi_def_per_game <= 0.50 else "")
+        sa_cls = "kpi-bad" if mi.sa_rate_pct >= 10.0 else ("kpi-good" if mi.sa_rate_pct < 9.5 else "")
+        s_cls = "kpi-bad" if mi.avg_s_per_game >= 3.5 else ("kpi-good" if mi.avg_s_per_game < 3.0 else "")
+        scorecard_title = f"1. 総合スコアカード（Miai {mi.bot} 東風メイン ＋ Mortal クロスチェック）"
+        scorecard_inner = (
+            f'<div class="scorecard">'
+            f'  <div class="grade-wrap">'
+            f'    <div class="grade-badge {m_grade_cls}">{m_badge_char}</div>'
+            f'    <div>'
+            f'      <div class="rating-big">{mi.avg_pt_loss:.4f}<small> pt/打</small></div>'
+            f'      <div class="muted">Miai 一打平均pt損・<strong>{_esc(m_status_lbl)}</strong></div>'
+            f'      <div class="muted">中央値 {mi.median_pt_loss:.4f} / 1戦計 {mi.avg_total_pt_loss:.2f}pt</div>'
+            f'    </div>'
             f'  </div>'
-            f'  <div class="trend-box">'
-            f'    <div class="muted">後半 ({int(sh["games"])}戦)</div>'
-            f'    <div>Rating <strong>{sh["mortal_avg_rating"]:.2f}</strong> ({rt_diff:+.2f}) / 一致率 <strong>{sh["mortal_match_rate"]:.1f}%</strong> ({mr_diff:+.1f}pt) / 平均着順 {sh["avg_rank"]:.2f}</div>'
+            f'  <div class="kpi-grid">'
+            f'    <div class="kpi {rd_cls}"><span class="kpi-label">対リーチ押し引きミス / 戦</span><span class="kpi-val">{mi.riichi_def_per_game:.2f} <small class="muted">(計{mi.riichi_def_total}件 / 目安≤0.50)</small></span></div>'
+            f'    <div class="kpi {sa_cls}"><span class="kpi-label">Miai S+A 悪手率</span><span class="kpi-val">{mi.sa_rate_pct:.2f}% <small class="muted">(目安&lt;9.5%)</small></span></div>'
+            f'    <div class="kpi {s_cls}"><span class="kpi-label">Miai S級ミス / 戦</span><span class="kpi-val">{mi.avg_s_per_game:.2f} <small class="muted">(目安&lt;3.0)</small></span></div>'
+            f'    <div class="kpi"><span class="kpi-label">🔴 両AI共通NG / 戦</span><span class="kpi-val">{mi.common_ng_per_game:.2f} <small class="muted">(計{mi.common_ng_total}件)</small></span></div>'
+            f'    <div class="kpi"><span class="kpi-label">要復習対局 (≥0.080pt/打)</span><span class="kpi-val">{mi.worst_games_count} / {mi.games_analyzed}戦</span></div>'
+            f'    <div class="kpi"><span class="kpi-label">平均着順 ({rank_dist})</span><span class="kpi-val">{b.avg_rank:.2f}</span></div>'
+            f'    <div class="kpi"><span class="kpi-label">和了率 / 放銃率</span><span class="kpi-val">{agari_pct:.1f}% / {houjuu_pct:.1f}%</span></div>'
+            f'    <div class="kpi"><span class="kpi-label">参考: Miai一致率 / Mortal</span><span class="kpi-val">{mi.match_rate_pct:.1f}% / {rating_disp}</span></div>'
+            f'  </div>'
+            f'</div>'
+            f'<div class="guide-bar">'
+            f'  <strong>目安:</strong> 移動平均の一打pt損 <strong>≤0.055</strong> 合格・<strong>&gt;0.060</strong> 黄信号 ／ 単戦 <strong>≥0.080</strong> は優先復習。一致率は微差に左右されるため補助指標とし、<strong>押し引きミス・S級・両AI共通NG</strong>の削減を優先。'
+            f'</div>'
+        )
+    else:
+        scorecard_title = "1. 総合スコアカード（Mortal 東風特化）"
+        scorecard_inner = (
+            f'<div class="scorecard">'
+            f'  <div class="grade-wrap">'
+            f'    <div class="grade-badge gc-grade-{grade}">{grade}</div>'
+            f'    <div>'
+            f'      <div class="rating-big">{rating_disp}<small> / 100</small></div>'
+            f'      <div class="muted">平均 Mortal Rating・{_esc(grade_label)}</div>'
+            f'    </div>'
+            f'  </div>'
+            f'  <div class="kpi-grid">'
+            f'    <div class="kpi"><span class="kpi-label">Mortal 一致率</span><span class="kpi-val">{match_rate_disp}</span></div>'
+            f'    <div class="kpi"><span class="kpi-label">1打平均 Qロス</span><span class="kpi-val">{avg_loss_per_dec:.3f}</span></div>'
+            f'    <div class="kpi"><span class="kpi-label">平均着順 ({rank_dist})</span><span class="kpi-val">{b.avg_rank:.2f}</span></div>'
+            f'    <div class="kpi"><span class="kpi-label">和了率 / 平均打点</span><span class="kpi-val">{agari_pct:.1f}% / {b.avg_agari_points:,.0f}</span></div>'
+            f'    <div class="kpi"><span class="kpi-label">放銃率 / 平均打点</span><span class="kpi-val">{houjuu_pct:.1f}% / {b.avg_houjuu_points:,.0f}</span></div>'
+            f'    <div class="kpi"><span class="kpi-label">立直率 / 副露率</span><span class="kpi-val">{riichi_pct:.1f}% / {furo_pct:.1f}%</span></div>'
             f'  </div>'
             f'</div>'
         )
+
+    # Trend cards (fix key mismatch: "前半"/"後半" as well as legacy "first_half"/"second_half")
+    trend_html = ""
+    fh = pa.trend.get("前半") or pa.trend.get("first_half")
+    sh = pa.trend.get("後半") or pa.trend.get("second_half")
+    if fh and sh:
+        if "miai_avg_pt_loss" in fh and "miai_avg_pt_loss" in sh:
+            pt_diff = sh["miai_avg_pt_loss"] - fh["miai_avg_pt_loss"]
+            sa_diff = sh.get("miai_sa_rate", 0.0) - fh.get("miai_sa_rate", 0.0)
+            rd_diff = sh.get("riichi_def_per_game", 0.0) - fh.get("riichi_def_per_game", 0.0)
+            pt_cls = "delta-good" if pt_diff <= 0 else "delta-bad"
+            sa_cls_d = "delta-good" if sa_diff <= 0 else "delta-bad"
+            rd_cls_d = "delta-good" if rd_diff <= 0 else "delta-bad"
+            trend_html = (
+                f'<div class="trend-grid">'
+                f'  <div class="trend-box">'
+                f'    <div class="muted">前半 ({int(fh["games"])}戦)</div>'
+                f'    <div>Miai <strong>{fh["miai_avg_pt_loss"]:.4f}</strong>pt/打 / S+A <strong>{fh.get("miai_sa_rate", 0.0):.2f}%</strong> / 押引 <strong>{fh.get("riichi_def_per_game", 0.0):.2f}</strong> / 着順 {fh["avg_rank"]:.2f}</div>'
+                f'  </div>'
+                f'  <div class="trend-box">'
+                f'    <div class="muted">後半 ({int(sh["games"])}戦)</div>'
+                f'    <div>Miai <strong>{sh["miai_avg_pt_loss"]:.4f}</strong>pt/打 (<span class="{pt_cls}">{pt_diff:+.4f}</span>) / S+A <strong>{sh.get("miai_sa_rate", 0.0):.2f}%</strong> (<span class="{sa_cls_d}">{sa_diff:+.2f}pt</span>) / 押引 <strong>{sh.get("riichi_def_per_game", 0.0):.2f}</strong> (<span class="{rd_cls_d}">{rd_diff:+.2f}</span>) / 着順 {sh["avg_rank"]:.2f}</div>'
+                f'  </div>'
+                f'</div>'
+            )
+        else:
+            mr_diff = sh["mortal_match_rate"] - fh["mortal_match_rate"]
+            rt_diff = sh["mortal_avg_rating"] - fh["mortal_avg_rating"]
+            trend_html = (
+                f'<div class="trend-grid">'
+                f'  <div class="trend-box">'
+                f'    <div class="muted">前半 ({int(fh["games"])}戦)</div>'
+                f'    <div>Rating <strong>{fh["mortal_avg_rating"]:.2f}</strong> / 一致率 <strong>{fh["mortal_match_rate"]:.1f}%</strong> / 平均着順 {fh["avg_rank"]:.2f}</div>'
+                f'  </div>'
+                f'  <div class="trend-box">'
+                f'    <div class="muted">後半 ({int(sh["games"])}戦)</div>'
+                f'    <div>Rating <strong>{sh["mortal_avg_rating"]:.2f}</strong> ({rt_diff:+.2f}) / 一致率 <strong>{sh["mortal_match_rate"]:.1f}%</strong> ({mr_diff:+.1f}pt) / 平均着順 {sh["avg_rank"]:.2f}</div>'
+                f'  </div>'
+                f'</div>'
+            )
 
     # Bias comparisons
     bias_html = ""
@@ -592,22 +792,80 @@ def render_portfolio_html(
     game_rows = []
     for g in reversed(pa.games):
         g_grade, _ = rating_to_grade(g.mortal_rating)
-        g_mr = (
-            f"{(g.mortal_entries - g.mortal_mistakes) / g.mortal_entries * 100.0:.1f}%"
-            if g.mortal_entries > 0
-            else "-"
-        )
         g_rt = f"{g.mortal_rating:.2f}" if g.mortal_rating is not None else "-"
-        g_avg_loss = (g.mortal_qloss_sum / g.mortal_entries) if g.mortal_entries > 0 else 0.0
         rank_cls = f"rank-pill rank-{g.rank}"
-        game_rows.append(
-            f'<tr>'
-            f'  <td><a href="{_esc(g.ref)}_mortal.html" class="game-link">{_esc(g.ref)}</a></td>'
-            f'  <td><span class="{rank_cls}">{g.rank}着</span> ({g.final_score:,})</td>'
-            f'  <td><span class="mini-grade gc-grade-{g_grade}">{g_grade}</span> <strong>{g_rt}</strong></td>'
-            f'  <td>{g_mr} <span class="muted">({g.mortal_entries - g.mortal_mistakes}/{g.mortal_entries})</span></td>'
-            f'  <td>{g.mortal_qloss_sum:.1f} <span class="muted">({g_avg_loss:.3f}/打)</span></td>'
-            f'</tr>'
+        if mi is not None:
+            if g.miai_avg_pt_loss is not None:
+                if g.miai_avg_pt_loss >= 0.080:
+                    pt_html = f'<strong class="pt-bad">{g.miai_avg_pt_loss:.4f}</strong> <span class="review-pill">要復習</span>'
+                elif g.miai_avg_pt_loss < 0.050:
+                    pt_html = f'<strong class="pt-good">{g.miai_avg_pt_loss:.4f}</strong>'
+                else:
+                    pt_html = f'<strong>{g.miai_avg_pt_loss:.4f}</strong>'
+                sa_html = f'S:{g.miai_s_count} / {g.miai_sa_rate:.1f}%' if g.miai_sa_rate is not None else f'S:{g.miai_s_count}'
+            else:
+                pt_html = "-"
+                sa_html = "-"
+            rd_html = (
+                f'<strong class="pt-bad">{g.riichi_def_mistakes}</strong>'
+                if g.riichi_def_mistakes >= 2
+                else str(g.riichi_def_mistakes)
+            )
+            cng_html = str(g.miai_common_ng) if g.miai_common_ng is not None else "-"
+            game_rows.append(
+                f'<tr>'
+                f'  <td><a href="{_esc(g.ref)}_mortal.html" class="game-link">{_esc(g.ref)}</a></td>'
+                f'  <td><span class="{rank_cls}">{g.rank}着</span> ({g.final_score:,})</td>'
+                f'  <td>{pt_html}</td>'
+                f'  <td>{sa_html}</td>'
+                f'  <td>{rd_html}</td>'
+                f'  <td>{cng_html}</td>'
+                f'  <td><span class="mini-grade gc-grade-{g_grade}">{g_grade}</span> {g_rt}</td>'
+                f'</tr>'
+            )
+        else:
+            g_mr = (
+                f"{(g.mortal_entries - g.mortal_mistakes) / g.mortal_entries * 100.0:.1f}%"
+                if g.mortal_entries > 0
+                else "-"
+            )
+            g_avg_loss = (g.mortal_qloss_sum / g.mortal_entries) if g.mortal_entries > 0 else 0.0
+            game_rows.append(
+                f'<tr>'
+                f'  <td><a href="{_esc(g.ref)}_mortal.html" class="game-link">{_esc(g.ref)}</a></td>'
+                f'  <td><span class="{rank_cls}">{g.rank}着</span> ({g.final_score:,})</td>'
+                f'  <td><span class="mini-grade gc-grade-{g_grade}">{g_grade}</span> <strong>{g_rt}</strong></td>'
+                f'  <td>{g_mr} <span class="muted">({g.mortal_entries - g.mortal_mistakes}/{g.mortal_entries})</span></td>'
+                f'  <td>{g.mortal_qloss_sum:.1f} <span class="muted">({g_avg_loss:.3f}/打)</span></td>'
+                f'</tr>'
+            )
+
+    table_head_html = (
+        "<tr><th>対局 ID（新しい順）</th><th>着順（最終点）</th><th>Miai 一打pt損</th><th>S級 / S+A率</th><th>押引ミス</th><th>両AI共通NG</th><th>参考 Mortal</th></tr>"
+        if mi is not None
+        else "<tr><th>対局 ID（新しい順）</th><th>着順（最終点）</th><th>Mortal Rating</th><th>一致率</th><th>Qロス計 (平均/打)</th></tr>"
+    )
+    trend_chart_html = _build_miai_pt_svg(pa.games) if mi is not None else _build_rating_svg(pa.games)
+
+    if pa.top_miai_common_ng:
+        mistakes_section_html = (
+            f'<section class="card">'
+            f'  <h2>6. 🔴 両AI共通NG ワースト局面 TOP{len(pa.top_miai_common_ng)}（Miai × Mortal 共通悪手・最優先の復習対象）</h2>'
+            f'  {_render_mistake_cards(pa.top_miai_common_ng, "X", has_sprites=has_sprites, reconstructor=reconstructor)}'
+            f'</section>'
+            f'<section class="card">'
+            f'  <details>'
+            f'    <summary>6b. Mortal 単独ワースト局面 TOP{len(pa.top_mortal_mistakes)}（うち 🔴 S級 {s_in_top}件）</summary>'
+            f'    {_render_mistake_cards(pa.top_mortal_mistakes, "M", has_sprites=has_sprites, reconstructor=reconstructor)}'
+            f'  </details>'
+            f'</section>'
+        )
+    else:
+        mistakes_section_html = (
+            f'<section class="card">'
+            f'  <h2>6. Mortal ワースト局面 TOP{len(pa.top_mortal_mistakes)}（うち 🔴 S級 {s_in_top}件）</h2>'
+            f'  {_render_mistake_cards(pa.top_mortal_mistakes, "M", has_sprites=has_sprites, reconstructor=reconstructor)}'
+            f'</section>'
         )
 
     llm_block = ""
@@ -728,8 +986,44 @@ def render_portfolio_html(
     border-radius: 8px;
     padding: 8px 12px;
   }}
+  .kpi.kpi-good {{ background: #f0fdf4; border-color: #86efac; }}
+  .kpi.kpi-bad {{ background: #fef2f2; border-color: #fca5a5; }}
   .kpi-label {{ font-size: 0.75rem; color: var(--muted); display: block; }}
   .kpi-val {{ font-size: 1.05rem; font-weight: 700; }}
+  .guide-bar {{
+    margin-top: 12px;
+    padding: 8px 12px;
+    background: #f8fafc;
+    border-left: 3px solid var(--blue);
+    border-radius: 6px;
+    font-size: 0.82rem;
+    color: #334155;
+  }}
+  .delta-good {{ color: var(--green); font-weight: 700; }}
+  .delta-bad {{ color: var(--red); font-weight: 700; }}
+  .pt-good {{ color: var(--green); }}
+  .pt-bad {{ color: var(--red); }}
+  .review-pill {{
+    display: inline-block;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: #fee2e2;
+    color: #b91c1c;
+    font-size: 0.7rem;
+    font-weight: 700;
+    margin-left: 4px;
+  }}
+  .verdict-badge {{
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    margin-right: 6px;
+  }}
+  .verdict-both {{ background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }}
+  .verdict-diff {{ background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }}
+  .verdict-ok {{ background: #dcfce7; color: #166534; border: 1px solid #86efac; }}
   .two-col {{
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
@@ -1269,24 +1563,8 @@ def render_portfolio_html(
   </header>
 
   <section class="card">
-    <h2>1. 総合スコアカード（Mortal 東風特化）</h2>
-    <div class="scorecard">
-      <div class="grade-wrap">
-        <div class="grade-badge gc-grade-{grade}">{grade}</div>
-        <div>
-          <div class="rating-big">{rating_disp}<small> / 100</small></div>
-          <div class="muted">平均 Mortal Rating・{_esc(grade_label)}</div>
-        </div>
-      </div>
-      <div class="kpi-grid">
-        <div class="kpi"><span class="kpi-label">Mortal 一致率</span><span class="kpi-val">{match_rate_disp}</span></div>
-        <div class="kpi"><span class="kpi-label">1打平均 Qロス</span><span class="kpi-val">{avg_loss_per_dec:.3f}</span></div>
-        <div class="kpi"><span class="kpi-label">平均着順 ({rank_dist})</span><span class="kpi-val">{b.avg_rank:.2f}</span></div>
-        <div class="kpi"><span class="kpi-label">和了率 / 平均打点</span><span class="kpi-val">{agari_pct:.1f}% / {b.avg_agari_points:,.0f}</span></div>
-        <div class="kpi"><span class="kpi-label">放銃率 / 平均打点</span><span class="kpi-val">{houjuu_pct:.1f}% / {b.avg_houjuu_points:,.0f}</span></div>
-        <div class="kpi"><span class="kpi-label">立直率 / 副露率</span><span class="kpi-val">{riichi_pct:.1f}% / {furo_pct:.1f}%</span></div>
-      </div>
-    </div>
+    <h2>{_esc(scorecard_title)}</h2>
+    {scorecard_inner}
   </section>
 
   {llm_block}
@@ -1311,11 +1589,11 @@ def render_portfolio_html(
   <section class="card">
     <h2>5. 時系列トレンド & 試合別一覧（クリックで個別レポートへ）</h2>
     {trend_html}
-    {_build_rating_svg(pa.games)}
+    {trend_chart_html}
     <div style="overflow-x:auto">
       <table>
         <thead>
-          <tr><th>対局 ID（新しい順）</th><th>着順（最終点）</th><th>Mortal Rating</th><th>一致率</th><th>Qロス計 (平均/打)</th></tr>
+          {table_head_html}
         </thead>
         <tbody>
           {"".join(game_rows)}
@@ -1324,10 +1602,7 @@ def render_portfolio_html(
     </div>
   </section>
 
-  <section class="card">
-    <h2>6. Mortal ワースト局面 TOP{len(pa.top_mortal_mistakes)}（うち 🔴 S級 {s_in_top}件）</h2>
-    {_render_mistake_cards(pa.top_mortal_mistakes, "M", has_sprites=has_sprites, reconstructor=reconstructor)}
-  </section>
+  {mistakes_section_html}
 
   <section class="card">
     <details>
