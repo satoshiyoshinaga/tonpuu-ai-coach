@@ -142,6 +142,8 @@ def refresh_runtime_config(
         "coach_max_mistakes": int(os.environ.get("COACH_MAX_MISTAKES", "8")),
         "enable_miai": os.environ.get("ENABLE_MIAI", "1") != "0",
         "auto_dashboard": os.environ.get("ENABLE_AUTO_DASHBOARD", "1") != "0",
+        "auto_portfolio": os.environ.get("ENABLE_AUTO_PORTFOLIO", "1") != "0",
+        "portfolio_last_n": int(os.environ.get("AUTO_PORTFOLIO_LAST_N", "30")),
         "miai_bot": os.environ.get("MIAI_BOT", "C"),
         "miai_s_threshold": float(os.environ.get("MIAI_S_THRESHOLD", "0.40")),
         "miai_a_threshold": float(os.environ.get("MIAI_A_THRESHOLD", "0.15")),
@@ -676,6 +678,47 @@ def update_point_ai_dashboard() -> Path | None:
         return None
 
 
+def update_portfolio_summary() -> Path | None:
+    """Refresh reports/portfolio_summary.html (and .md) atomically after review completion."""
+    try:
+        from coach.portfolio import analyze_portfolio, render_portfolio_markdown
+        from coach.portfolio_html import render_portfolio_html
+
+        last_n_raw = int(CONFIG.get("portfolio_last_n", 30) or 0)
+        last_n = last_n_raw if last_n_raw > 0 else None
+        pa = analyze_portfolio(
+            inbox_dir=INBOX_DIR,
+            reports_dir=REPORTS_DIR,
+            player_name=CONFIG.get("player_name", ""),
+            last_n=last_n,
+            miai_bot=str(CONFIG.get("miai_bot", "C")),
+        )
+        if pa.basic.games == 0:
+            return None
+
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        md_out = REPORTS_DIR / "portfolio_summary.md"
+        md_tmp = md_out.with_suffix(".md.tmp")
+        md_tmp.write_text(render_portfolio_markdown(pa), encoding="utf-8")
+        os.replace(md_tmp, md_out)
+
+        html_out = REPORTS_DIR / "portfolio_summary.html"
+        html_tmp = html_out.with_suffix(".html.tmp")
+        html_tmp.write_text(
+            render_portfolio_html(pa, reports_dir=REPORTS_DIR, inbox_dir=INBOX_DIR),
+            encoding="utf-8",
+        )
+        os.replace(html_tmp, html_out)
+        print(
+            f"[worker] updated portfolio ({pa.basic.games} games) -> {html_out.name}",
+            flush=True,
+        )
+        return html_out
+    except Exception as exc:
+        print(f"[worker] portfolio update skipped/failed: {exc}", flush=True)
+        return None
+
+
 def _process_coach_only_job(ref: str, seat: int) -> None:
     engine = CONFIG["engine"]
     json_path = INBOX_DIR / f"{ref}.json"
@@ -927,8 +970,11 @@ def _process_review_job(job: dict) -> None:
         if CONFIG["auto_open"] and not is_batch and html_path.exists():
             subprocess.run(["open", str(html_path)], check=False)
 
-    if CONFIG["auto_dashboard"] and (not is_batch or JOB_QUEUE.empty()):
-        update_point_ai_dashboard()
+    if not is_batch or JOB_QUEUE.empty():
+        if CONFIG["auto_dashboard"]:
+            update_point_ai_dashboard()
+        if CONFIG.get("auto_portfolio", True) and CONFIG["auto_dashboard"]:
+            update_portfolio_summary()
 
 
 def worker_loop() -> None:

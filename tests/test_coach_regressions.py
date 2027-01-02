@@ -1209,6 +1209,82 @@ class TestDashboardRegressions(unittest.TestCase):
             self.assertIn("要復習", html_out)
             self.assertIn("合格 0.055", html_out)
 
+    def test_server_update_portfolio_summary_atomic_write(self) -> None:
+        """server.update_portfolio_summary writes portfolio_summary.html/.md atomically."""
+        import json
+        import tempfile
+        from pathlib import Path
+        from coach import server
+
+        orig_inbox = server.INBOX_DIR
+        orig_reports = server.REPORTS_DIR
+        orig_player = server.CONFIG.get("player_name", "")
+        orig_last = server.CONFIG.get("portfolio_last_n", 30)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                inbox = root / "inbox"
+                reports = root / "reports"
+                inbox.mkdir()
+                reports.mkdir()
+                ref = "270102-test0001"
+                game = {
+                    "name": ["Hero", "P1", "P2", "P3"],
+                    "rule": {"disp": "玉の間東喰赤"},
+                    "sc": [30000, 20, 25000, 5, 23000, -5, 22000, -20],
+                    "log": [
+                        [
+                            [0, 0, 0],
+                            [25000, 25000, 25000, 25000],
+                            [11],
+                            [],
+                            [11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24],
+                            [25],
+                            [11],
+                            [], [], [], [], [], [], [], [], [],
+                            ["全員不聴"],
+                        ]
+                    ],
+                }
+                (inbox / f"{ref}.json").write_text(json.dumps(game), encoding="utf-8")
+                (reports / "miai_summary.jsonl").write_text(
+                    json.dumps(
+                        {
+                            "ref": ref,
+                            "bot": "C",
+                            "total_decisions": 50,
+                            "match_rate": 70.0,
+                            "s_count": 1,
+                            "a_count": 3,
+                            "sa_rate": 8.0,
+                            "total_pt_loss": 2.4,
+                            "avg_pt_loss": 0.048,
+                            "common_ng_count": 1,
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+                server.INBOX_DIR = inbox
+                server.REPORTS_DIR = reports
+                server.CONFIG["player_name"] = "Hero"
+                server.CONFIG["portfolio_last_n"] = 30
+
+                out = server.update_portfolio_summary()
+                self.assertIsNotNone(out)
+                assert out is not None
+                self.assertTrue(out.is_file())
+                self.assertTrue((reports / "portfolio_summary.md").is_file())
+                self.assertFalse((reports / "portfolio_summary.html.tmp").exists())
+                html_text = out.read_text(encoding="utf-8")
+                self.assertIn("Miai 一打平均pt損", html_text)
+        finally:
+            server.INBOX_DIR = orig_inbox
+            server.REPORTS_DIR = orig_reports
+            server.CONFIG["player_name"] = orig_player
+            server.CONFIG["portfolio_last_n"] = orig_last
+
 
 if __name__ == "__main__":
     unittest.main()
