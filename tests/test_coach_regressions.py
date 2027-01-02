@@ -1079,6 +1079,64 @@ class TestDashboardRegressions(unittest.TestCase):
             self.assertEqual(summary.games_checked, 2)
             self.assertGreater(summary.decisions_checked, 0)
 
+    def test_pending_uuids_respects_sync_lookback_days_and_backfill_since(self) -> None:
+        """get_pending_tonpuu_uuids should not backfill arbitrarily old cached games by default."""
+        import tempfile
+        from pathlib import Path
+        from coach import server
+
+        now_ts = 1_800_000_000
+        recent_ts = now_ts - 5 * 86400
+        old_ts = now_ts - 60 * 86400
+        very_old_ts = now_ts - 180 * 86400
+
+        sample_games = [
+            {"uuid": "recent-1", "startTime": recent_ts, "modeId": 11},
+            {"uuid": "old-1", "startTime": old_ts, "modeId": 11},
+            {"uuid": "very-old-1", "startTime": very_old_ts, "modeId": 11},
+        ]
+
+        orig_inbox = server.INBOX_DIR
+        orig_loaded = server.SYNC_STATE["loaded"]
+        orig_games = server.SYNC_STATE["games"]
+        orig_failed = set(server.FAILED_REFS)
+        orig_lookback = server.CONFIG.get("sync_lookback_days")
+        orig_backfill = server.CONFIG.get("backfill_since_ts")
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                server.INBOX_DIR = Path(tmp)
+                server.SYNC_STATE["loaded"] = True
+                server.SYNC_STATE["games"] = list(sample_games)
+                server.FAILED_REFS.clear()
+
+                # Default 30-day lookback: only recent-1 is pending
+                server.CONFIG["sync_lookback_days"] = 30
+                server.CONFIG["backfill_since_ts"] = 0
+                res = server.get_pending_tonpuu_uuids(limit=10, now_ts=now_ts)
+                self.assertEqual(res["uuids"], ["recent-1"])
+                self.assertEqual(res["total_pending"], 1)
+                self.assertEqual(res["sync_lookback_days"], 30)
+
+                # Explicit --backfill-since overrides lookback window
+                server.CONFIG["backfill_since_ts"] = now_ts - 90 * 86400
+                res_bf = server.get_pending_tonpuu_uuids(limit=10, now_ts=now_ts)
+                self.assertEqual(res_bf["uuids"], ["recent-1", "old-1"])
+
+                # Lookback = 0 allows unlimited backfill
+                server.CONFIG["backfill_since_ts"] = 0
+                server.CONFIG["sync_lookback_days"] = 0
+                res_all = server.get_pending_tonpuu_uuids(limit=10, now_ts=now_ts)
+                self.assertEqual(res_all["uuids"], ["recent-1", "old-1", "very-old-1"])
+        finally:
+            server.INBOX_DIR = orig_inbox
+            server.SYNC_STATE["loaded"] = orig_loaded
+            server.SYNC_STATE["games"] = orig_games
+            server.FAILED_REFS.clear()
+            server.FAILED_REFS.update(orig_failed)
+            server.CONFIG["sync_lookback_days"] = orig_lookback
+            server.CONFIG["backfill_since_ts"] = orig_backfill
+
 
 if __name__ == "__main__":
     unittest.main()

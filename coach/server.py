@@ -149,6 +149,7 @@ def refresh_runtime_config(
         "sync_interval_ms": int(os.environ.get("SYNC_INTERVAL_MS", "5000")),
         "sync_jitter_ms": int(os.environ.get("SYNC_JITTER_MS", "7000")),
         "sync_cooldown_sec": int(os.environ.get("SYNC_COOLDOWN_SEC", "1800")),
+        "sync_lookback_days": int(os.environ.get("SYNC_LOOKBACK_DAYS", "30")),
         "backfill_since_ts": 0,
     }
 
@@ -322,12 +323,25 @@ def _needs_backfill(games: list[dict], since_ts: int) -> bool:
     return True
 
 
-def get_pending_tonpuu_uuids(limit: int) -> dict:
+def get_pending_tonpuu_uuids(limit: int, now_ts: int | None = None) -> dict:
     games = load_player_games()
     tonpuu_games = [g for g in games if g.get("modeId") in TONPUU_MODES and g.get("uuid")]
     latest_ts = int(games[0].get("startTime") or 0) if games else 0
+    since_ts = int(CONFIG.get("backfill_since_ts") or 0)
+    lookback_days = int(CONFIG.get("sync_lookback_days") or 0)
+    if since_ts > 0:
+        min_start_ts = since_ts
+    elif lookback_days > 0:
+        base_now = int(now_ts if now_ts is not None else time.time())
+        min_start_ts = base_now - lookback_days * 86400
+    else:
+        min_start_ts = 0
+
     pending: list[str] = []
     for g in tonpuu_games:
+        start_ts = int(g.get("startTime") or 0)
+        if min_start_ts > 0 and start_ts < min_start_ts:
+            continue
         uuid = g["uuid"]
         sref = _safe_ref(uuid)
         if sref in FAILED_REFS:
@@ -335,7 +349,6 @@ def get_pending_tonpuu_uuids(limit: int) -> dict:
         if (INBOX_DIR / f"{sref}.json").exists():
             continue
         pending.append(uuid)
-    since_ts = int(CONFIG.get("backfill_since_ts") or 0)
     return {
         "uuids": pending[:limit],
         "total_tonpuu": len(tonpuu_games),
@@ -343,6 +356,8 @@ def get_pending_tonpuu_uuids(limit: int) -> dict:
         "latest_cached_start_time": latest_ts,
         "backfill_until_ts": since_ts,
         "backfill_needed": _needs_backfill(games, since_ts),
+        "sync_lookback_days": lookback_days,
+        "sync_min_start_time": min_start_ts,
         "batch_limit": limit,
         "interval_ms": CONFIG["sync_interval_ms"],
         "jitter_ms": CONFIG["sync_jitter_ms"],
@@ -1261,6 +1276,12 @@ def main(
         help="前回の自動同期から次回開始までのクールダウン秒数（デフォルト: 1800 = 30分）",
     )
     parser.add_argument(
+        "--sync-lookback-days",
+        type=int,
+        default=CONFIG["sync_lookback_days"],
+        help="自動同期で遡る最大日数（デフォルト: 30、0で無制限。--backfill-since 指定時はそちらを優先）",
+    )
+    parser.add_argument(
         "--backfill-since",
         default="",
         help="この日付(YYYY-MM-DD)まで fetchGameRecordList でUUID一覧を遡って補完する（例: 2026-09-01）",
@@ -1291,6 +1312,7 @@ def main(
     CONFIG["sync_interval_ms"] = args.sync_interval_ms
     CONFIG["sync_jitter_ms"] = args.sync_jitter_ms
     CONFIG["sync_cooldown_sec"] = args.sync_cooldown_sec
+    CONFIG["sync_lookback_days"] = args.sync_lookback_days
     if args.backfill_since:
         dt = datetime.datetime.strptime(args.backfill_since, "%Y-%m-%d")
         CONFIG["backfill_since_ts"] = int(dt.timestamp())
