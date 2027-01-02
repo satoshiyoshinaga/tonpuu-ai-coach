@@ -658,7 +658,7 @@ def analyze_portfolio(
                 if m_err.ev_loss < mortal_min_loss:
                     continue
                 md = _match_mikiri_decision(m_err, mk_decs)
-                if md and classify_agreement(m_err, md) == "both_ng":
+                if md and classify_agreement(m_err, md) == "both_agree_same":
                     cng += 1
             rec.miai_common_ng = cng
 
@@ -712,7 +712,7 @@ def analyze_portfolio(
         if not mk:
             continue
         md = _match_mikiri_decision(mm, mk.get("decisions") or [])
-        if md and classify_agreement(mm, md) == "both_ng":
+        if md and classify_agreement(mm, md) == "both_agree_same":
             it = _attach_miai_to_item(_make_item(k[0], mm, ako_map.get(k)), mm, mikiri_cache_by_ref)
             miai_common_items.append(it)
     miai_common_items.sort(

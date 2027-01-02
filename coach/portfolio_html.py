@@ -588,9 +588,9 @@ def _render_mistake_cards(
         miai_note = ""
         if it.miai_verdict:
             vmap = {
-                "both_ng": ("verdict-both", "🔴 両AI共通NG"),
-                "diff_rec": ("verdict-diff", "🟡 両AI別案"),
-                "miai_ok": ("verdict-ok", "🟢 Miai実戦支持"),
+                "both_agree_same": ("verdict-both", "🔴 両AI共通NG"),
+                "both_reject_diff": ("verdict-diff", "🟡 両AI別案"),
+                "miai_supports_player": ("verdict-ok", "🟢 Miai実戦支持"),
             }
             vcls, vlbl = vmap.get(it.miai_verdict, ("", it.miai_verdict))
             miai_badge = f'<span class="verdict-badge {vcls}">{vlbl}</span>'
